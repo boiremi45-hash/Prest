@@ -648,7 +648,7 @@ class CapCutEngineTest {
         )
         val state = com.example.data.model.PersistedProjectState(
             projectId = "ts-capcut",
-            title = "CapCut Ghost Edit",
+            title = "LUNA Cut Ghost Edit",
             snapshot = com.example.data.model.TimelineSnapshot(
                 clips = listOf(clip1),
                 effectLayers = listOf(delayFx),
@@ -819,6 +819,181 @@ class CapCutEngineTest {
         assertEquals("00:00", com.example.ui.studio.StudioViewModel.formatSplitTimeMs(0L))
         assertEquals("00:05", com.example.ui.studio.StudioViewModel.formatSplitTimeMs(5_400L))
         assertEquals("01:05", com.example.ui.studio.StudioViewModel.formatSplitTimeMs(65_000L))
+    }
+
+    @Test
+    fun lunaV3StealthBranding_excludesAllForbiddenNamesInCatalogAndLayouts() {
+        val forbiddenTerms = listOf(
+            "novacut", "novablur", "node video", "after effects",
+            "alight motion", "blurrr", "ultra motion", "gold motion",
+            "boris fx", "red giant",
+        )
+        val wholeWordNova = Regex("\\bnova\\b", RegexOption.IGNORE_CASE)
+
+        val layoutTexts = com.example.data.model.EditorLayoutMode.entries.flatMap {
+            listOf(it.displayName, it.subtitle)
+        }
+        val catalogTexts = com.example.data.model.LunaEffectsCatalog.allEffects.flatMap {
+            listOf(it.name, it.summary, it.badge.label, it.category.label, it.collectionTag)
+        }
+        (layoutTexts + catalogTexts).forEach { text ->
+            val lower = text.lowercase()
+            forbiddenTerms.forEach { term ->
+                assertTrue("Forbidden term '$term' found in '$text'", !lower.contains(term))
+            }
+            assertTrue("Forbidden word 'nova' found in '$text'", !wholeWordNova.containsMatchIn(text))
+        }
+        assertEquals(16, com.example.data.model.EffectsBrowserCategory.entries.size)
+        assertTrue(com.example.data.model.LunaEffectsCatalog.allEffects.size >= 32)
+    }
+
+    @Test
+    fun lunaV3EffectCatalog_verifiesExactDefaultParameterValues() {
+        val neon = com.example.data.model.LunaEffectsCatalog.byShaderKey("neon_outline")!!
+        assertEquals(50f, neon.param1Spec.defaultValue, 0.001f)
+        assertEquals(0f, neon.param2Spec!!.defaultValue, 0.001f)
+        assertEquals(65f, neon.param3Spec!!.defaultValue, 0.001f)
+
+        val glitch = com.example.data.model.LunaEffectsCatalog.byShaderKey("rgb_glitch")!!
+        assertEquals(75f, glitch.param1Spec.defaultValue, 0.001f)
+        assertEquals(60f, glitch.param2Spec!!.defaultValue, 0.001f)
+        assertEquals(55f, glitch.param3Spec!!.defaultValue, 0.001f)
+
+        val radial = com.example.data.model.LunaEffectsCatalog.byShaderKey("radial_blur")!!
+        assertEquals(65f, radial.param1Spec.defaultValue, 0.001f)
+        assertEquals(80f, radial.param2Spec!!.defaultValue, 0.001f)
+
+        val ripple = com.example.data.model.LunaEffectsCatalog.byShaderKey("ripple")!!
+        assertEquals(45f, ripple.param1Spec.defaultValue, 0.001f)
+        assertEquals(55f, ripple.param2Spec!!.defaultValue, 0.001f)
+        assertEquals(60f, ripple.param3Spec!!.defaultValue, 0.001f)
+
+        val grad = com.example.data.model.LunaEffectsCatalog.byShaderKey("gradient_looks")!!
+        assertEquals(3f, grad.param1Spec.defaultValue, 0.001f)
+        assertEquals(20f, grad.param2Spec!!.defaultValue, 0.001f)
+        assertEquals(80f, grad.param3Spec!!.defaultValue, 0.001f)
+
+        val sharpen = com.example.data.model.LunaEffectsCatalog.byShaderKey("sharpen_pro")!!
+        assertEquals(0.70f, sharpen.param1Spec.defaultValue, 0.001f)
+        assertEquals(0.09f, sharpen.param2Spec!!.defaultValue, 0.001f)
+        assertEquals(6.00f, sharpen.param3Spec!!.defaultValue, 0.001f)
+    }
+
+    @Test
+    fun lunaV3PresetFitToClip_stretchesOrClampsKeyframesAccurately() {
+        val kfsJson = com.example.data.model.PresetKeyframeStretchHelper.encode(
+            listOf(
+                com.example.data.model.PresetNormalizedKeyframe(position01 = 0f, zoomPercent = 100f, rotateDeg = 0f),
+                com.example.data.model.PresetNormalizedKeyframe(position01 = 0.5f, zoomPercent = 125f, rotateDeg = 4f),
+                com.example.data.model.PresetNormalizedKeyframe(position01 = 1f, zoomPercent = 150f, rotateDeg = 0f),
+            )
+        )
+        val preset = com.example.data.model.FfxPreset(
+            name = "Fit Test",
+            fileName = "fit_test.ffx",
+            category = "Motion",
+            description = "Keyframed preset",
+            keyframesJson = kfsJson,
+        )
+
+        val stretched = com.example.data.model.PresetKeyframeStretchHelper.buildClipKeyframes(
+            preset = preset,
+            targetClipDurationMs = 6_000L,
+            fitToClip = true,
+        )
+        assertEquals(3, stretched.size)
+        assertEquals(0L, stretched[0].timeMs)
+        assertEquals(3_000L, stretched[1].timeMs)
+        assertEquals(6_000L, stretched[2].timeMs)
+
+        val unstretched = com.example.data.model.PresetKeyframeStretchHelper.buildClipKeyframes(
+            preset = preset,
+            targetClipDurationMs = 6_000L,
+            fitToClip = false,
+            referenceDurationMs = 2_000L,
+        )
+        assertEquals(0L, unstretched[0].timeMs)
+        assertEquals(1_000L, unstretched[1].timeMs)
+        assertEquals(2_000L, unstretched[2].timeMs)
+    }
+
+    @Test
+    fun lunaV3MultiPresetParser_parsesJsonXmlAndGuardsZipSlip() {
+        val multiJson = """
+            [
+              {"name": "Neon Bounce", "category": "Motion", "exposure": 0.25, "zoomPulse": 0.6},
+              {"name": "Warm Glow", "category": "Color Grade", "glowIntensity": 0.7, "temperature": 0.4}
+            ]
+        """.trimIndent().toByteArray()
+        val jsonParsed = com.example.domain.ffx.FfxParser.parseMultipleFromBytes("pack.json", multiJson)
+        assertEquals(2, jsonParsed.size)
+        assertEquals("Neon Bounce", jsonParsed[0].name)
+        assertEquals("Warm Glow", jsonParsed[1].name)
+
+        val xmlBytes = """
+            <preset name="Crisp Cinema" category="Cinema Looks" exposure="0.3" contrast="1.2" saturation="1.15" />
+        """.trimIndent().toByteArray()
+        val xmlParsed = com.example.domain.ffx.FfxParser.parseMultipleFromBytes("crisp.xml", xmlBytes)
+        assertEquals(1, xmlParsed.size)
+        assertEquals("Crisp Cinema", xmlParsed.first().name)
+
+        val zipOut = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("safe_preset.json"))
+            zos.write("""{"name": "Safe Zip Preset", "contrast": 1.1}""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("../../evil_traversal.json"))
+            zos.write("""{"name": "Blocked Traversal"}""".toByteArray())
+            zos.closeEntry()
+        }
+        val zipParsed = com.example.domain.ffx.FfxParser.parseMultipleFromBytes("bundle.zip", zipOut.toByteArray())
+        assertEquals(1, zipParsed.size)
+        assertEquals("Safe Zip Preset", zipParsed.first().name)
+        assertEquals("bundle", zipParsed.first().folderName)
+    }
+
+    @Test
+    fun lunaV3RigBonesAndSnapshotDefaults_computeHierarchyAndPersistState() {
+        val root = com.example.data.model.RigBone(
+            id = "b-root",
+            name = "Root",
+            parentId = null,
+            jointX = 0.7f,
+            jointY = 0.3f,
+            spinDeg = 20f,
+            attachedItemId = null,
+        )
+        val child = com.example.data.model.RigBone(
+            id = "b-child",
+            name = "Arm",
+            parentId = "b-root",
+            jointX = 0.6f,
+            jointY = 0.4f,
+            spinDeg = 15f,
+            attachedItemId = "clip-1",
+        )
+        val delta = com.example.domain.video.VideoEffectsEngine.computeBoneTransformForItem("clip-1", listOf(root, child))
+        assertEquals(28f, delta.rotationDeg, 0.01f) // 15 + 20 * 0.65
+        assertTrue(delta.offsetX > 0f)
+        assertTrue(delta.offsetY > 0f)
+
+        val defaultState = com.example.data.model.PersistedProjectState(
+            projectId = "v3-defaults",
+            title = "LUNA V3 Defaults",
+            snapshot = com.example.data.model.TimelineSnapshot(),
+        )
+        assertEquals(60, defaultState.fps)
+        assertTrue(defaultState.snapshot.magneticSnapping)
+        assertTrue(defaultState.snapshot.fitPresetToClip)
+        assertEquals(com.example.data.model.EditorLayoutMode.LUNA_CUT, defaultState.snapshot.editorLayoutMode)
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val encoded = json.encodeToString(com.example.data.model.PersistedProjectState.serializer(), defaultState)
+        val decoded = json.decodeFromString(com.example.data.model.PersistedProjectState.serializer(), encoded)
+        assertEquals(60, decoded.fps)
+        assertTrue(decoded.snapshot.magneticSnapping)
+        assertTrue(decoded.snapshot.fitPresetToClip)
+        assertEquals(com.example.data.model.EditorLayoutMode.LUNA_CUT, decoded.snapshot.editorLayoutMode)
     }
 }
 

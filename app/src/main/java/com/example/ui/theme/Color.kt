@@ -2,7 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// LUNA Dark Motion Studio Palette (inspired by Alight Motion editor)
+// LUNA Dark Motion Studio Palette
 val ObsidianBackground = Color(0xFF13141F)
 val ObsidianSurface = Color(0xFF191B29)
 val ObsidianSurfaceLow = Color(0xFF1E2030)

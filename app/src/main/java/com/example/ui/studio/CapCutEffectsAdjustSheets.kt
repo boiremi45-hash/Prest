@@ -88,6 +88,17 @@ import com.example.ui.theme.TextSecondary
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private enum class LunaCutEffectTab(val label: String) {
+    POPULAR("Popular"),
+    COLOR("Color"),
+    LOOKS("Looks"),
+    BLUR("Blur"),
+    TIME("Time"),
+    DISTORTION("Distortion"),
+    STYLIZE("Stylize"),
+    CUTOUT("Cutout"),
+}
+
 @Composable
 fun EffectsToolSheet(
     activeEffects: List<VideoEffectLayer>,
@@ -95,20 +106,38 @@ fun EffectsToolSheet(
     timesliceActive: Boolean = false,
     onOpenTimeslice: () -> Unit = {},
     onApplyEffect: (CapCutEffectType, Float) -> Unit,
+    onApplyCatalogEffect: (com.example.data.model.CatalogEffectSpec) -> Unit = {},
+    onUpdateEffectParams: (effectId: String, intensity: Float, p1: Float, p2: Float, p3: Float, p4: Float, commit: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onResetEffectParams: (String) -> Unit = {},
+    onOpenEffectsBrowser: () -> Unit = {},
     onClose: () -> Unit,
 ) {
-    var selectedTab by remember { mutableStateOf(EffectMainTab.VIDEO) }
-    var selectedCat by remember { mutableStateOf<EffectSubCategory?>(null) }
+    var selectedTab by remember { mutableStateOf(LunaCutEffectTab.POPULAR) }
     var query by remember { mutableStateOf("") }
-    val currentLayer = activeEffects.firstOrNull { it.id == selectedEffectId } ?: activeEffects.lastOrNull()
-    var intensity by remember(currentLayer?.id) { mutableFloatStateOf(currentLayer?.intensity ?: 0.75f) }
+    var showAdjustPanel by remember { mutableStateOf(false) }
 
-    val filteredEffects = remember(selectedTab, selectedCat, query) {
-        val base = CapCutEffectType.entries.filter { it != CapCutEffectType.NONE }
-        val qMatch = if (query.isBlank()) base else base.filter { it.label.contains(query, ignoreCase = true) }
-        val catMatch = if (selectedCat == null) qMatch else qMatch.filter { it.category == selectedCat }
-        val tabMatch = catMatch.filter { it.mainTab == selectedTab }
-        listOf(CapCutEffectType.NONE) + if (query.isNotBlank() || tabMatch.isEmpty()) catMatch else (tabMatch + catMatch.filterNot { it in tabMatch })
+    val currentLayer = activeEffects.firstOrNull { it.id == selectedEffectId } ?: activeEffects.lastOrNull()
+    val currentSpec = remember(currentLayer) {
+        currentLayer?.let { com.example.data.model.LunaEffectsCatalog.resolveSpec(it) }
+    }
+
+    val catalogEffects = remember(selectedTab, query) {
+        val all = com.example.data.model.LunaEffectsCatalog.allEffects
+        val q = query.trim()
+        if (q.isNotEmpty()) {
+            all.filter { it.name.contains(q, ignoreCase = true) || it.category.label.contains(q, ignoreCase = true) }
+        } else {
+            when (selectedTab) {
+                LunaCutEffectTab.POPULAR -> all.filter { it.isHighlight } + all.filterNot { it.isHighlight }
+                LunaCutEffectTab.COLOR -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.COLOR_LIGHT }
+                LunaCutEffectTab.LOOKS -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.LOOKS }
+                LunaCutEffectTab.BLUR -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.BLUR }
+                LunaCutEffectTab.TIME -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.TIME }
+                LunaCutEffectTab.DISTORTION -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.DISTORTION }
+                LunaCutEffectTab.STYLIZE -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.STYLIZE }
+                LunaCutEffectTab.CUTOUT -> all.filter { it.category == com.example.data.model.EffectsBrowserCategory.CUTOUT }
+            }
+        }
     }
 
     Column(
@@ -118,7 +147,7 @@ fun EffectsToolSheet(
             .navigationBarsPadding()
             .padding(bottom = 10.dp),
     ) {
-        // Tabs: Video effects | Body effects | Style | AI effects
+        // Tabs: Popular | Color | Looks | Blur | Time | Distortion | Stylize | Cutout
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -132,7 +161,7 @@ fun EffectsToolSheet(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                EffectMainTab.entries.forEach { tab ->
+                LunaCutEffectTab.entries.forEach { tab ->
                     FilterChip(
                         selected = selectedTab == tab,
                         onClick = { selectedTab = tab },
@@ -144,12 +173,24 @@ fun EffectsToolSheet(
                     )
                 }
             }
+            if (currentLayer != null) {
+                FilterChip(
+                    selected = showAdjustPanel,
+                    onClick = { showAdjustPanel = !showAdjustPanel },
+                    label = { Text("Adjust", style = MaterialTheme.typography.labelSmall) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = CyberCyan.copy(alpha = 0.2f),
+                        selectedLabelColor = CyberCyan,
+                    ),
+                    modifier = Modifier.padding(end = 4.dp).testTag("fx_adjust_toggle"),
+                )
+            }
             IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Filled.Check, contentDescription = "Apply effects", tint = LunaMint)
             }
         }
 
-        // Search + Categories (Trending | Classic | NEW)
+        // Search + All Browser shortcut
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -160,23 +201,22 @@ fun EffectsToolSheet(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search FX...", style = MaterialTheme.typography.labelSmall) },
+                placeholder = { Text("Search LUNA FX...", style = MaterialTheme.typography.labelSmall) },
                 leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(16.dp)) },
                 singleLine = true,
-                modifier = Modifier.weight(1f).height(44.dp),
+                modifier = Modifier.weight(1f).height(46.dp),
             )
-            EffectSubCategory.entries.forEach { cat ->
-                FilterChip(
-                    selected = selectedCat == cat,
-                    onClick = { selectedCat = if (selectedCat == cat) null else cat },
-                    label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) },
-                )
+            OutlinedButton(
+                onClick = onOpenEffectsBrowser,
+                modifier = Modifier.height(40.dp).testTag("fx_open_full_browser_btn"),
+            ) {
+                Text("All FX", style = MaterialTheme.typography.labelSmall, color = CyberCyan)
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Featured LUNA-exclusive Timeslice button right inside Effects tab
+        // Featured LUNA-exclusive Timeslice button
         if (query.isBlank() || "timeslice".contains(query.trim(), ignoreCase = true)) {
             Row(
                 modifier = Modifier
@@ -224,7 +264,7 @@ fun EffectsToolSheet(
                         color = Color.White,
                     )
                     Text(
-                        text = "CapCut Ghost Mode (Delay Glitch + Stretch) & Node Pro Time Slice",
+                        text = "LUNA Cut Ghost Mode (Delay Glitch + Stretch) & LUNA Node Time Slice",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                     )
@@ -244,7 +284,7 @@ fun EffectsToolSheet(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        // Effect tiles horizontal carousel
+        // Procedural LUNA thumbnail cards carousel
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -252,58 +292,60 @@ fun EffectsToolSheet(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            filteredEffects.forEach { fx ->
-                val isSelected = currentLayer?.type == fx || (fx == CapCutEffectType.NONE && currentLayer == null)
-                val accent = when (fx) {
-                    CapCutEffectType.MATRIX_PANELS -> LunaMint
-                    CapCutEffectType.ANALOG_SNOW -> Color(0xFFD1D5DB)
-                    CapCutEffectType.BLUR -> CyberCyan
-                    CapCutEffectType.FLASH_COPIES -> Color.White
-                    CapCutEffectType.DREAMLAND -> Color(0xFFF472B6)
-                    CapCutEffectType.PHOTO_STRIP -> Color(0xFF94A3B8)
-                    CapCutEffectType.LASER_GRID -> CyberCyan
-                    CapCutEffectType.NEON_RAY -> ElectricViolet
-                    CapCutEffectType.RETRO_RAYS -> StudioAmber
-                    CapCutEffectType.LED_MATRIX -> Color(0xFF38BDF8)
-                    CapCutEffectType.GOLDEN_RAY -> Color(0xFFFBBF24)
-                    CapCutEffectType.TRACKING_GLITCH -> Color(0xFFFB7185)
-                    CapCutEffectType.DELAY_GLITCH -> ElectricViolet
-                    CapCutEffectType.NONE -> TextSecondary
+            Column(
+                modifier = Modifier
+                    .width(74.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (currentLayer == null) LunaMintContainer else ObsidianSurfaceContainer)
+                    .border(1.5.dp, if (currentLayer == null) LunaMint else OutlineSubtle, RoundedCornerShape(10.dp))
+                    .clickable { onApplyEffect(CapCutEffectType.NONE, 0f) }
+                    .padding(6.dp)
+                    .testTag("fx_none"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 62.dp, height = 42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianBackground),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Block, contentDescription = "None", tint = TextSecondary, modifier = Modifier.size(20.dp))
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text("None", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = Color.White, maxLines = 1)
+            }
+
+            catalogEffects.forEach { spec ->
+                val isSelected = currentLayer?.resolvedShaderKey() == spec.shaderKey
                 Column(
                     modifier = Modifier
-                        .width(74.dp)
+                        .width(86.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isSelected) LunaMintContainer else ObsidianSurfaceContainer)
                         .border(1.5.dp, if (isSelected) LunaMint else OutlineSubtle, RoundedCornerShape(10.dp))
-                        .clickable { onApplyEffect(fx, intensity) }
+                        .clickable {
+                            if (spec.shaderKey == "time_slice") {
+                                onOpenTimeslice()
+                            } else {
+                                onApplyCatalogEffect(spec)
+                                showAdjustPanel = true
+                            }
+                        }
                         .padding(6.dp)
-                        .testTag("fx_${fx.name.lowercase()}"),
+                        .testTag("fx_${spec.shaderKey}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                if (fx == CapCutEffectType.NONE) Brush.linearGradient(listOf(ObsidianBackground, ObsidianSurface))
-                                else Brush.radialGradient(listOf(accent.copy(alpha = 0.55f), ObsidianBackground))
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (fx == CapCutEffectType.NONE) Icons.Filled.Block else Icons.Filled.AutoAwesome,
-                            contentDescription = fx.label,
-                            tint = accent,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    LunaProceduralEffectThumbnail(
+                        spec = spec,
+                        modifier = Modifier.fillMaxWidth().height(42.dp),
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = fx.label,
+                        text = spec.name,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = if (isSelected) LunaMint else Color.White,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -311,15 +353,75 @@ fun EffectsToolSheet(
         }
 
         if (currentLayer != null) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                LabeledSlider(
-                    label = "Intensity (${currentLayer.type.label})",
-                    value = intensity * 100f,
-                    range = 0f..100f,
-                    readout = "${(intensity * 100).roundToInt()}%",
-                ) { v ->
-                    intensity = v / 100f
-                    onApplyEffect(currentLayer.type, intensity)
+            if (showAdjustPanel && currentSpec != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${currentSpec.name} Controls",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CyberCyan,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "Reset",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioAmber,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onResetEffectParams(currentLayer.id) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("fx_adjust_reset"),
+                        )
+                    }
+                    EffectParamSliderRow(
+                        label = currentSpec.param1Spec.label,
+                        norm = currentLayer.param1,
+                        spec = currentSpec.param1Spec,
+                        onChange = { onUpdateEffectParams(currentLayer.id, currentLayer.intensity, it, currentLayer.param2, currentLayer.param3, currentLayer.param4, false) },
+                        onFinish = { onUpdateEffectParams(currentLayer.id, currentLayer.intensity, currentLayer.param1, currentLayer.param2, currentLayer.param3, currentLayer.param4, true) },
+                    )
+                    currentSpec.param2Spec?.let { p2 ->
+                        EffectParamSliderRow(
+                            label = p2.label,
+                            norm = currentLayer.param2,
+                            spec = p2,
+                            onChange = { onUpdateEffectParams(currentLayer.id, currentLayer.intensity, currentLayer.param1, it, currentLayer.param3, currentLayer.param4, false) },
+                            onFinish = { onUpdateEffectParams(currentLayer.id, currentLayer.intensity, currentLayer.param1, currentLayer.param2, currentLayer.param3, currentLayer.param4, true) },
+                        )
+                    }
+                    currentSpec.param3Spec?.let { p3 ->
+                        EffectParamSliderRow(
+                            label = p3.label,
+                            norm = currentLayer.param3,
+                            spec = p3,
+                            onChange = { onUpdateEffectParams(currentLayer.id, currentLayer.intensity, currentLayer.param1, currentLayer.param2, it, currentLayer.param4, false) },
+                            onFinish = { onUpdateEffectParams(currentLayer.id, currentLayer.intensity, currentLayer.param1, currentLayer.param2, currentLayer.param3, currentLayer.param4, true) },
+                        )
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    LabeledSlider(
+                        label = "Intensity (${currentLayer.effectiveDisplayName()})",
+                        value = currentLayer.intensity * 100f,
+                        range = 0f..100f,
+                        readout = "${(currentLayer.intensity * 100).roundToInt()}%",
+                    ) { v ->
+                        onUpdateEffectParams(
+                            currentLayer.id,
+                            (v / 100f).coerceIn(0f, 1f),
+                            currentLayer.param1,
+                            currentLayer.param2,
+                            currentLayer.param3,
+                            currentLayer.param4,
+                            false,
+                        )
+                    }
                 }
             }
         }
@@ -695,7 +797,7 @@ fun TimesliceToolSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "CapCut Mode",
+                        text = "LUNA Cut Mode",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                     )
@@ -762,7 +864,7 @@ fun TimesliceToolSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Node Mode",
+                        text = "LUNA Node Mode",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                     )

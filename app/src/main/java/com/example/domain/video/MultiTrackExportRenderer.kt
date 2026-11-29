@@ -80,9 +80,17 @@ object MultiTrackExportRenderer {
             .filterValues { it.isNotEmpty() }
 
         val totalDurationMs = computeTotalVideoDurationMs(visibleClips).coerceAtLeast(500L)
-        val safeH = ((targetHeight.coerceIn(480, 2160)) / 2) * 2
-        val safeW = (((safeH * aspectPreset.ratio).roundToInt().coerceIn(270, 3840)) / 2) * 2
-        val safeFps = targetFps.coerceIn(24, 60)
+        val safeH = if (aspectPreset == AspectPreset.CUSTOM) {
+            ((snapshot.customCanvasHeight.coerceIn(240, 2160)) / 2) * 2
+        } else {
+            ((targetHeight.coerceIn(480, 2160)) / 2) * 2
+        }
+        val safeW = if (aspectPreset == AspectPreset.CUSTOM) {
+            ((snapshot.customCanvasWidth.coerceIn(240, 3840)) / 2) * 2
+        } else {
+            (((safeH * aspectPreset.ratio).roundToInt().coerceIn(270, 3840)) / 2) * 2
+        }
+        val safeFps = targetFps.coerceIn(1, 120)
 
         val dir = File(context.cacheDir, "multitrack_exports").apply { mkdirs() }
         val outFile = File(dir, "mt_${UUID.randomUUID().toString().take(8)}.mp4")
@@ -220,20 +228,32 @@ object MultiTrackExportRenderer {
                     val bw = frameBmp.width.coerceAtLeast(1).toFloat()
                     val bh = frameBmp.height.coerceAtLeast(1).toFloat()
                     val bmpRatio = bw / bh
-                    val baseFitScale = when (canvasFitMode) {
+                    val baseFitScaleX = when (canvasFitMode) {
                         CanvasFitMode.FIT -> if (bmpRatio > canvasRatio) safeW / bw else safeH / bh
                         CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> if (bmpRatio > canvasRatio) safeH / bh else safeW / bw
+                        CanvasFitMode.STRETCH -> safeW / bw
+                    }
+                    val baseFitScaleY = when (canvasFitMode) {
+                        CanvasFitMode.FIT -> if (bmpRatio > canvasRatio) safeW / bw else safeH / bh
+                        CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> if (bmpRatio > canvasRatio) safeH / bh else safeW / bw
+                        CanvasFitMode.STRETCH -> safeH / bh
                     }
 
                     val userScale = (eval.zoomPercent / 100f).coerceIn(0.25f, 5f) * clip.crop.scaleCrop
-                    val mirrorSign = if (clip.transform.mirrorHorizontal) -1f else 1f
+                    val mirrorX = if (clip.transform.mirrorHorizontal) -1f else 1f
+                    val flipY = if (clip.transform.flipVertical) -1f else 1f
+                    val sxExtra = if (clip.transform.scaleXLinked) 1f else (clip.transform.scaleXPercent / 100f).coerceIn(0.2f, 4f)
+                    val syExtra = if (clip.transform.scaleXLinked) 1f else (clip.transform.scaleYPercent / 100f).coerceIn(0.2f, 4f)
                     val totalRotDeg = eval.rotateDeg + clip.crop.rotateDeg
 
                     matrix.reset()
-                    // Center bitmap at origin
-                    matrix.postTranslate(-bw * 0.5f, -bh * 0.5f)
-                    // Fit/Fill canvas scale + user zoom + horizontal mirror
-                    matrix.postScale(baseFitScale * userScale * mirrorSign, baseFitScale * userScale)
+                    // Center bitmap at origin with optional normalized pivot
+                    matrix.postTranslate(
+                        -bw * (0.5f + clip.transform.pivotX.coerceIn(-0.5f, 0.5f)),
+                        -bh * (0.5f + clip.transform.pivotY.coerceIn(-0.5f, 0.5f)),
+                    )
+                    // Fit/Fill/Stretch canvas scale + user zoom + flips
+                    matrix.postScale(baseFitScaleX * userScale * sxExtra * mirrorX, baseFitScaleY * userScale * syExtra * flipY)
                     // Rotation
                     if (kotlin.math.abs(totalRotDeg) > 0.001f) {
                         matrix.postRotate(totalRotDeg)

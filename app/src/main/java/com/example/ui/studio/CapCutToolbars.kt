@@ -99,6 +99,12 @@ enum class ActiveEditorSheet {
     REVERSE,
     SMOOTH_REVERSE,
     TIMESLICE,
+    EFFECTS_BROWSER,
+    PRO_EFFECT_CHAIN,
+    BONES,
+    PRESETS_PRO,
+    REMOVE_BG_DEPTH,
+    NODE_INSPECTOR,
 }
 
 @Composable
@@ -118,18 +124,18 @@ fun CapCutMainBottomBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolbarActionItem(Icons.Filled.ContentCut, "Edit", "menu_edit", onClick = onSelectEditClip)
-        ToolbarActionItem(Icons.Filled.Restore, "Reverse Clip", "menu_reverse_clip", highlightColor = CyberCyan) {
-            onOpenSheet(ActiveEditorSheet.REVERSE)
-        }
         ToolbarActionItem(Icons.Filled.MusicNote, "Audio", "menu_audio") { onOpenSheet(ActiveEditorSheet.AUDIO) }
         ToolbarActionItem(Icons.Filled.TextFields, "Text", "menu_text") { onOpenSheet(ActiveEditorSheet.TEXT) }
         ToolbarActionItem(Icons.Filled.AutoAwesome, "Effects", "menu_effects") { onOpenSheet(ActiveEditorSheet.EFFECTS) }
-        ToolbarActionItem(Icons.Filled.Layers, "Overlay", "menu_overlay") { onOpenSheet(ActiveEditorSheet.OVERLAY) }
+        ToolbarActionItem(Icons.Filled.Layers, "Layer", "menu_overlay") { onOpenSheet(ActiveEditorSheet.OVERLAY) }
         ToolbarActionItem(Icons.Filled.ClosedCaption, "Captions", "menu_captions") { onOpenSheet(ActiveEditorSheet.CAPTIONS) }
         ToolbarActionItem(Icons.Filled.FilterVintage, "Filters", "menu_filters", highlightColor = LunaMint) {
             onOpenSheet(ActiveEditorSheet.FILTERS)
         }
         ToolbarActionItem(Icons.Filled.Tune, "Adjust", "menu_adjust") { onOpenSheet(ActiveEditorSheet.ADJUST) }
+        ToolbarActionItem(Icons.Filled.Restore, "Reverse Clip", "menu_reverse_clip", highlightColor = CyberCyan) {
+            onOpenSheet(ActiveEditorSheet.REVERSE)
+        }
         ToolbarActionItem(Icons.Filled.AspectRatio, "Ratio", "menu_ratio") { onOpenSheet(ActiveEditorSheet.ASPECT_RATIO) }
         ToolbarActionItem(Icons.Filled.Palette, "Background", "menu_background") { onOpenSheet(ActiveEditorSheet.BACKGROUND) }
     }
@@ -203,7 +209,7 @@ fun CapCutClipSelectedBar(
             }
             ToolbarActionItem(
                 icon = Icons.Filled.ContentCut,
-                label = "Split",
+                label = "Divide",
                 tag = "clip_tool_split",
                 highlightColor = if (canSplit) Color.White else TextSecondary,
                 dimmed = !canSplit,

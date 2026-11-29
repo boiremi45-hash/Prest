@@ -283,6 +283,7 @@ class VideoExportManager(private val context: Context) {
                 filterPreset = activePreset,
                 filterIntensity = filterIntensity,
                 config = config,
+                bones = snapshot.bones,
             )
 
             val itemBuilder = EditedMediaItem.Builder(mediaBuilder.build())

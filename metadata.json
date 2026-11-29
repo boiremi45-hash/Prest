@@ -1,6 +1,6 @@
 {
   "name": "LUNA",
-  "description": "LUNA mobile video & motion studio: apply After Effects .ffx presets and .cube 3D LUTs on a multi-track timeline and render high-quality MP4 videos directly to your local drive.",
+  "description": "LUNA mobile video & motion studio: apply pro .ffx presets and .cube 3D LUTs on a multi-track timeline and render high-quality MP4 videos directly to your local drive.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

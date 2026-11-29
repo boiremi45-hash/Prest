@@ -28,6 +28,54 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.SemiBold),
 )
 
+val MontserratFamily = FontFamily(
+    Font(R.font.montserrat, FontWeight.Normal),
+    Font(R.font.montserrat, FontWeight.Medium),
+    Font(R.font.montserrat, FontWeight.SemiBold),
+    Font(R.font.montserrat, FontWeight.Bold),
+)
+
+val OswaldFamily = FontFamily(
+    Font(R.font.oswald, FontWeight.Normal),
+    Font(R.font.oswald, FontWeight.Medium),
+    Font(R.font.oswald, FontWeight.SemiBold),
+    Font(R.font.oswald, FontWeight.Bold),
+)
+
+val PlayfairDisplayFamily = FontFamily(
+    Font(R.font.playfair_display, FontWeight.Normal),
+    Font(R.font.playfair_display, FontWeight.Medium),
+    Font(R.font.playfair_display, FontWeight.SemiBold),
+    Font(R.font.playfair_display, FontWeight.Bold),
+)
+
+val LunaBundledFonts = listOf(
+    "Space Grotesk",
+    "Plus Jakarta Sans",
+    "JetBrains Mono",
+    "Montserrat",
+    "Oswald",
+    "Playfair Display",
+)
+
+fun lunaFontFamilyFor(name: String): FontFamily = when (name) {
+    "Plus Jakarta Sans" -> PlusJakartaSansFamily
+    "JetBrains Mono" -> JetBrainsMonoFamily
+    "Montserrat" -> MontserratFamily
+    "Oswald" -> OswaldFamily
+    "Playfair Display" -> PlayfairDisplayFamily
+    else -> SpaceGroteskFamily
+}
+
+fun lunaFontResIdFor(name: String): Int = when (name) {
+    "Plus Jakarta Sans" -> R.font.plus_jakarta_sans
+    "JetBrains Mono" -> R.font.jetbrains_mono
+    "Montserrat" -> R.font.montserrat
+    "Oswald" -> R.font.oswald
+    "Playfair Display" -> R.font.playfair_display
+    else -> R.font.space_grotesk
+}
+
 val PresetFxTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = SpaceGroteskFamily,

@@ -40,6 +40,8 @@ private data class PortableFfxPayload(
     val letterboxRatio: Double = 0.0,
     val lutSize: Int = 0,
     val lutData: String = "",
+    val keyframesJson: String = "",
+    val folderName: String = "General",
 )
 
 object FfxParser {
@@ -78,28 +80,70 @@ object FfxParser {
     )
 
     private val desktopOnlyPluginPatterns = listOf(
-        "Looks3" to "Magic Bullet Looks (Desktop AE Plugin)",
-        "MB Looks" to "Magic Bullet Looks (Desktop AE Plugin)",
-        "S_Shake" to "Boris FX Sapphire S_Shake",
-        "S_Glow" to "Boris FX Sapphire S_Glow",
-        "S_BlurMoCurves" to "Boris FX Sapphire BlurMoCurves",
-        "S_Flicker" to "Boris FX Sapphire S_Flicker",
-        "S_Warp" to "Boris FX Sapphire Warp",
-        "Deep Glow" to "Deep Glow (3rd-Party AE Plugin)",
-        "Twixtor" to "RE:Vision Twixtor (3rd-Party AE Plugin)",
+        "Looks3" to "Cinema Looks (Desktop FX Plugin)",
+        "MB Looks" to "Cinema Looks (Desktop FX Plugin)",
+        "S_Shake" to "Sapphire S_Shake",
+        "S_Glow" to "Sapphire S_Glow",
+        "S_BlurMoCurves" to "Sapphire BlurMoCurves",
+        "S_Flicker" to "Sapphire S_Flicker",
+        "S_Warp" to "Sapphire Warp",
+        "Deep Glow" to "Deep Glow (3rd-Party FX Plugin)",
+        "Twixtor" to "RE:Vision Twixtor (3rd-Party FX Plugin)",
         "RSMB" to "RE:Vision RSMB Motion Blur",
-        "BCC" to "Boris FX Continuum (BCC)",
-        "ADBE Turbulent Displace" to "AE Turbulent Displace",
-        "ADBE Optics Compensation" to "AE Optics Compensation",
-        "Optical Flares" to "Video Copilot Optical Flares",
-        "VC Saber" to "Video Copilot Saber",
-        "Twitch" to "Video Copilot Twitch",
+        "BCC" to "Studio FX Continuum (BCC)",
+        "ADBE Turbulent Displace" to "Turbulent Displace",
+        "ADBE Optics Compensation" to "Optics Compensation",
+        "Optical Flares" to "Optical Flares FX",
+        "VC Saber" to "Energy Saber FX",
+        "Twitch" to "TwitchFX Glitch",
     )
 
     private data class PropertyNumericObservation(
         val key: String,
         val values: List<Double>,
     )
+
+    fun parseMultipleFromBytes(fileName: String, bytes: ByteArray): List<FfxPreset> {
+        val cleanName = fileName.substringAfterLast('/').ifBlank { "imported_preset.ffx" }
+        val lowerName = cleanName.lowercase(Locale.US)
+        if (lowerName.endsWith(".zip") || (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())) {
+            val out = mutableListOf<FfxPreset>()
+            val zis = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes))
+            zis.use { stream ->
+                var entry = stream.nextEntry
+                var count = 0
+                while (entry != null && count < 48) {
+                    val entryName = entry.name ?: ""
+                    // Zip-slip path traversal protection
+                    if (!entry.isDirectory && !entryName.contains("..") && !entryName.startsWith("/")) {
+                        val ext = entryName.substringAfterLast('.', "").lowercase(Locale.US)
+                        if (ext in setOf("ffx", "aep", "json", "xml", "nv", "cube")) {
+                            val entryBytes = stream.readBytes()
+                            if (entryBytes.isNotEmpty() && entryBytes.size <= 4 * 1024 * 1024) {
+                                out += parseMultipleFromBytes(entryName.substringAfterLast('/'), entryBytes)
+                                    .map { it.copy(folderName = cleanName.substringBeforeLast('.').ifBlank { "Imported Pack" }) }
+                                count++
+                            }
+                        }
+                    }
+                    stream.closeEntry()
+                    entry = stream.nextEntry
+                }
+            }
+            if (out.isNotEmpty()) return out
+        }
+
+        val utf8Text = bytes.toString(StandardCharsets.UTF_8).trim()
+        if (lowerName.endsWith(".json") || lowerName.endsWith(".nv") || utf8Text.startsWith("[")) {
+            val jsonList = parseJsonOrNvPresets(cleanName, utf8Text)
+            if (jsonList.isNotEmpty()) return jsonList
+        }
+        if (lowerName.endsWith(".xml") || utf8Text.startsWith("<")) {
+            val xmlPreset = parseXmlPreset(cleanName, utf8Text)
+            if (xmlPreset != null) return listOf(xmlPreset)
+        }
+        return listOf(parseFromBytes(cleanName, bytes))
+    }
 
     fun parseFromBytes(fileName: String, bytes: ByteArray): FfxPreset {
         val cleanFileName = fileName.substringAfterLast('/').ifBlank { "imported_preset.ffx" }
@@ -151,13 +195,15 @@ object FfxParser {
                         letterboxRatio = decoded.letterboxRatio,
                         lutSize = decoded.lutSize,
                         lutData = decoded.lutData,
+                        keyframesJson = decoded.keyframesJson,
+                        folderName = decoded.folderName,
                         rawHeaderSnippet = "LUNA Portable Preset (${decoded.effectModules.joinToString(", ")})".take(900),
                     ).clamped()
                 }
             }
         }
 
-        // 3. Binary After Effects RIFX / RIFF parser (extracts chunks, UTF-16/UTF-8 strings, IEEE-754 floats/doubles & expressions)
+        // 3. Binary RIFX / RIFF preset parser (extracts chunks, UTF-16/UTF-8 strings, IEEE-754 floats/doubles & expressions)
         val baseName = cleanFileName
             .substringBeforeLast('.')
             .replace('_', ' ')
@@ -463,12 +509,149 @@ object FfxParser {
             letterboxRatio = preset.letterboxRatio,
             lutSize = preset.lutSize,
             lutData = preset.lutData,
+            keyframesJson = preset.keyframesJson,
+            folderName = preset.folderName,
         )
         return buildString {
-            appendLine("; LUNA After Effects Preset Descriptor")
+            appendLine("; LUNA Preset Descriptor")
             appendLine("; Modules: ${preset.effectModules.joinToString(", ")}")
             appendLine(json.encodeToString(payload))
         }
+    }
+
+    private fun parseJsonOrNvPresets(cleanFileName: String, utf8Text: String): List<FfxPreset> {
+        // Handle JSON array of PortableFfxPayload or generic JSON/.nv node preset descriptors
+        if (utf8Text.startsWith("[")) {
+            runCatching {
+                val arr = json.decodeFromString<List<PortableFfxPayload>>(utf8Text)
+                if (arr.isNotEmpty()) {
+                    return arr.map { decoded ->
+                        FfxPreset(
+                            name = decoded.name,
+                            fileName = cleanFileName,
+                            category = decoded.category,
+                            description = decoded.description,
+                            sourceType = "imported_json",
+                            presetFormat = decoded.presetFormat,
+                            ffxVersion = decoded.ffxVersion,
+                            effectModules = decoded.effectModules,
+                            unsupportedModules = decoded.unsupportedModules,
+                            tags = decoded.tags,
+                            exposure = decoded.exposure,
+                            contrast = decoded.contrast,
+                            saturation = decoded.saturation,
+                            hueShift = decoded.hueShift,
+                            temperature = decoded.temperature,
+                            tint = decoded.tint,
+                            vignetteIntensity = decoded.vignetteIntensity,
+                            glowIntensity = decoded.glowIntensity,
+                            grainAmount = decoded.grainAmount,
+                            blurRadius = decoded.blurRadius,
+                            zoomPulse = decoded.zoomPulse,
+                            shakeIntensity = decoded.shakeIntensity,
+                            rotationDegrees = decoded.rotationDegrees,
+                            speedMultiplier = decoded.speedMultiplier,
+                            letterboxRatio = decoded.letterboxRatio,
+                            lutSize = decoded.lutSize,
+                            lutData = decoded.lutData,
+                            keyframesJson = decoded.keyframesJson,
+                            folderName = decoded.folderName,
+                            rawHeaderSnippet = "LUNA JSON Pack (${decoded.name})".take(900),
+                        ).clamped()
+                    }
+                }
+            }
+        }
+        val baseName = cleanFileName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ').trim()
+            .ifBlank { "Imported LUNA Preset" }
+        val lower = utf8Text.lowercase(Locale.US)
+        val isNv = cleanFileName.endsWith(".nv", ignoreCase = true) || lower.contains("\"nodes\"")
+        fun extractStr(key: String): String? {
+            val match = Regex("\"$key\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(utf8Text)
+            return match?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+        }
+        fun extractNum(key: String, default: Double): Double {
+            val match = Regex("\"$key\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE).find(utf8Text)
+            return match?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: default
+        }
+        val resolvedName = extractStr("name") ?: baseName
+        val contrast = extractNum("contrast", if (lower.contains("viral") || lower.contains("cc")) 0.28 else 0.0)
+        val exposure = extractNum("exposure", 0.0)
+        val saturation = extractNum("saturation", 0.0)
+        val glow = extractNum("glowIntensity", extractNum("glow", if (lower.contains("glow") || lower.contains("neon")) 0.55 else 0.0))
+        val zoom = extractNum("zoomPulse", extractNum("zoom", if (lower.contains("zoom") || lower.contains("punch")) 0.45 else 0.0))
+        val shake = extractNum("shakeIntensity", extractNum("shake", if (lower.contains("shake")) 0.40 else 0.0))
+        val resolvedCategory = extractStr("category")
+            ?: if (zoom > 0.1 || shake > 0.1) PresetCategory.MOTION_SHAKE.label else PresetCategory.COLOR_GRADE.label
+        return listOf(
+            FfxPreset(
+                name = resolvedName,
+                fileName = cleanFileName,
+                category = resolvedCategory,
+                description = if (isNv) "Imported LUNA Node (.nv) preset descriptor." else "Imported JSON preset descriptor.",
+                sourceType = if (isNv) "imported_nv" else "imported_json",
+                presetFormat = "FFX",
+                ffxVersion = if (isNv) "LUNA Node (.nv)" else "LUNA JSON",
+                effectModules = listOfNotNull(
+                    if (isNv) "Node Graph" else "JSON Preset",
+                    if (glow > 0.1) "Optical Glow" else null,
+                    if (zoom > 0.1) "Transform Keyframes" else null,
+                ),
+                tags = listOf(if (isNv) "nv" else "json", "luna"),
+                exposure = exposure,
+                contrast = contrast,
+                saturation = saturation,
+                glowIntensity = glow,
+                zoomPulse = zoom,
+                shakeIntensity = shake,
+                folderName = "Imported",
+                rawHeaderSnippet = utf8Text.take(400),
+            ).clamped()
+        )
+    }
+
+    private fun parseXmlPreset(cleanFileName: String, xmlText: String): FfxPreset? {
+        if (!xmlText.contains("<")) return null
+        val baseName = cleanFileName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ').trim()
+            .ifBlank { "Imported XML Preset" }
+        val lower = xmlText.lowercase(Locale.US)
+        fun attrOrTagString(key: String): String? {
+            val attrMatch = Regex("""\b$key\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(xmlText)
+            val attrVal = attrMatch?.groupValues?.getOrNull(1)?.trim()
+            if (!attrVal.isNullOrBlank()) return attrVal
+            val tagMatch = Regex("""<$key[^>]*>\s*([^<]+?)\s*</$key>""", RegexOption.IGNORE_CASE).find(xmlText)
+            val tagVal = tagMatch?.groupValues?.getOrNull(1)?.trim()
+            return tagVal?.takeIf { it.isNotBlank() }
+        }
+        fun attrOrTag(key: String, default: Double): Double {
+            val m = Regex("(?:$key\\s*=\\s*[\"']|<$key[^>]*>)\\s*(-?[0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE).find(xmlText)
+            return m?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: default
+        }
+        val resolvedName = attrOrTagString("name") ?: baseName
+        val resolvedCategory = attrOrTagString("category") ?: PresetCategory.COLOR_GRADE.label
+        val contrast = attrOrTag("contrast", if (lower.contains("contrast")) 0.25 else 0.0)
+        val exposure = attrOrTag("exposure", 0.0)
+        val saturation = attrOrTag("saturation", 0.0)
+        val glow = attrOrTag("glow", if (lower.contains("glow")) 0.5 else 0.0)
+        val rotation = attrOrTag("rotation", 0.0)
+        return FfxPreset(
+            name = resolvedName,
+            fileName = cleanFileName,
+            category = resolvedCategory,
+            description = "Imported XML preset configuration.",
+            sourceType = "imported_xml",
+            presetFormat = "FFX",
+            ffxVersion = "XML Preset",
+            effectModules = listOf("XML Color & Motion"),
+            tags = listOf("xml", "luna"),
+            exposure = exposure,
+            contrast = contrast,
+            saturation = saturation,
+            glowIntensity = glow,
+            rotationDegrees = rotation,
+            folderName = "Imported",
+            rawHeaderSnippet = xmlText.take(400),
+        ).clamped()
     }
 
     private fun walkRifxChunks(

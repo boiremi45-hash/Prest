@@ -30,14 +30,18 @@ enum class BlendStyle(val label: String, val alphaDefault: Float) {
 enum class AspectPreset(val label: String, val ratio: Float) {
     RATIO_16_9("16:9", 16f / 9f),
     RATIO_9_16("9:16", 9f / 16f),
+    RATIO_4_5("4:5", 4f / 5f),
     RATIO_1_1("1:1", 1f),
+    RATIO_21_9("21:9", 21f / 9f),
     RATIO_4_3("4:3", 4f / 3f),
+    CUSTOM("Custom", 9f / 16f),
 }
 
 @Serializable
 enum class CanvasFitMode(val label: String) {
     FIT("Fit"),
     FILL("Fill"),
+    STRETCH("Stretch"),
     WIDE_CINEMA("2.39:1"),
 }
 

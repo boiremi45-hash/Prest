@@ -566,7 +566,7 @@ private fun EmptyVaultCard(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (hasAny) "Clear your search filter or switch preset tabs." else "Import an Adobe After Effects .ffx file or 3D .cube LUT.",
+            text = if (hasAny) "Clear your search filter or switch preset tabs." else "Import a .ffx, .aep, .json, .xml, .nv, .zip preset or 3D .cube LUT.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

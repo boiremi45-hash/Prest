@@ -134,33 +134,8 @@ fun LunaApp() {
 
     val presetsState by viewModel.presetsState.collectAsStateWithLifecycle()
     val exportsState by viewModel.exportsState.collectAsStateWithLifecycle()
-    val selectedVideo by viewModel.selectedVideo.collectAsStateWithLifecycle()
-    val filmstrip by viewModel.filmstripThumbnails.collectAsStateWithLifecycle()
-    val clipThumbnails by viewModel.clipThumbnails.collectAsStateWithLifecycle()
-    val autosaveStatus by viewModel.autosaveStatus.collectAsStateWithLifecycle()
-    val reverseProgress by viewModel.reverseProgress.collectAsStateWithLifecycle()
-    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val activePreset by viewModel.activePreset.collectAsStateWithLifecycle()
-    val bypassEffects by viewModel.bypassEffects.collectAsStateWithLifecycle()
-    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-
-    val aspectPreset by viewModel.aspectPreset.collectAsStateWithLifecycle()
-    val projectResolution by viewModel.projectResolution.collectAsStateWithLifecycle()
-    val projectFps by viewModel.projectFps.collectAsStateWithLifecycle()
-    val canvasFitMode by viewModel.canvasFitMode.collectAsStateWithLifecycle()
-    val selectedClipId by viewModel.selectedClipId.collectAsStateWithLifecycle()
-    val selectedOverlayId by viewModel.selectedOverlayId.collectAsStateWithLifecycle()
-    val selectedEffectId by viewModel.selectedEffectId.collectAsStateWithLifecycle()
-    val selectedTextId by viewModel.selectedTextId.collectAsStateWithLifecycle()
-    val selectedAudioId by viewModel.selectedAudioId.collectAsStateWithLifecycle()
-    val keyframeModeEnabled by viewModel.keyframeModeEnabled.collectAsStateWithLifecycle()
-    val selectedKeyframeId by viewModel.selectedKeyframeId.collectAsStateWithLifecycle()
-    val selectedVolumeKeyframeId by viewModel.selectedVolumeKeyframeId.collectAsStateWithLifecycle()
-    val playheadMs by viewModel.playheadMs.collectAsStateWithLifecycle()
-    val timelineZoom by viewModel.timelineZoom.collectAsStateWithLifecycle()
-    val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
-    val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val recentProjects by viewModel.recentProjects.collectAsStateWithLifecycle()
 
     var showCreateProjectDialog by remember { mutableStateOf(false) }
@@ -230,43 +205,6 @@ fun LunaApp() {
         )
     }
 
-    var pendingVideoTargetTrack by remember { mutableIntStateOf(0) }
-    var pendingAudioTargetTrack by remember { mutableIntStateOf(0) }
-
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> if (uri != null) viewModel.selectVideo(context, uri) },
-    )
-    val appendClipLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri ->
-            val target = pendingVideoTargetTrack
-            pendingVideoTargetTrack = 0
-            if (uri != null) viewModel.selectVideo(context, uri, appendNew = true, targetTrackIndex = target)
-        },
-    )
-    val replaceClipLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri -> if (uri != null) viewModel.selectVideo(context, uri, replaceSelectedClip = true) },
-    )
-    val overlayPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri ->
-            if (uri != null) {
-                val mime = context.contentResolver.getType(uri).orEmpty()
-                viewModel.addOverlayMedia(context, uri, isVideo = mime.startsWith("video"))
-            }
-        },
-    )
-    val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri ->
-            val targetSlot = pendingAudioTargetTrack
-            pendingAudioTargetTrack = 0
-            if (uri != null) viewModel.addAudioTrack(context, uri, targetTrackIndex = targetSlot)
-        },
-    )
-
     val ffxImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri ->
@@ -307,7 +245,7 @@ fun LunaApp() {
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            // Alight Motion Screenshot 2 floating bottom bar with centered mint '+' button (hidden inside Editor so timeline tools fit cleanly)
+            // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor so timeline tools fit cleanly)
             if (!useNavigationRail && !isInEditor) {
                 LunaBottomBar(
                     destinations = destinations,
@@ -389,200 +327,20 @@ fun LunaApp() {
                     }
 
                     composable<EditorRoute> {
-                        LaunchedEffect(Unit) {
-                            viewModel.restoreProjectThumbnailsIfNeeded(context)
-                        }
-                        val spans = remember(snapshot.clips) { viewModel.clipSpans() }
-                        val totalDurationMs = remember(snapshot) { viewModel.totalTimelineDurationMs() }
-                        StudioScreen(
-                            snapshot = snapshot,
-                            spans = spans,
-                            aspectPreset = aspectPreset,
-                            projectResolution = projectResolution,
-                            projectFps = projectFps,
-                            canvasFitMode = canvasFitMode,
-                            selectedVideo = selectedVideo,
-                            filmstrip = filmstrip,
-                            clipThumbnails = clipThumbnails,
-                            autosaveStatus = autosaveStatus,
-                            reverseProgress = reverseProgress,
-                            selectedClipId = selectedClipId,
-                            selectedOverlayId = selectedOverlayId,
-                            selectedEffectId = selectedEffectId,
-                            selectedTextId = selectedTextId,
-                            selectedAudioId = selectedAudioId,
-                            keyframeModeEnabled = keyframeModeEnabled,
-                            selectedKeyframeId = selectedKeyframeId,
-                            selectedVolumeKeyframeId = selectedVolumeKeyframeId,
-                            playheadMs = playheadMs,
-                            totalDurationMs = totalDurationMs,
-                            timelineZoom = timelineZoom,
-                            canUndo = canUndo,
-                            canRedo = canRedo,
-                            bypassEffects = bypassEffects,
+                        EditorRouteHost(
+                            viewModel = viewModel,
                             presetsState = presetsState,
-                            exportState = exportState,
+                            onImportFfxOrCube = { ffxImportLauncher.launch(arrayOf("*/*")) },
+                            onSaveCopyAs = { record ->
+                                pendingVideoSaveCopy = record
+                                mp4SaveCopyLauncher.launch(record.outputFileName)
+                            },
                             onNavigateBackHome = {
                                 viewModel.flushAutosave()
                                 if (!navController.popBackStack<HomeRoute>(inclusive = false)) {
                                     navigateTop(HomeRoute)
                                 }
                             },
-                            onPickVideo = {
-                                pendingVideoTargetTrack = 0
-                                videoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            onAppendVideoClip = {
-                                pendingVideoTargetTrack = 0
-                                appendClipLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            onAppendVideoClipToTrack = { trackIdx ->
-                                pendingVideoTargetTrack = trackIdx
-                                appendClipLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            onReplaceClipVideo = {
-                                replaceClipLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            onPickOverlayMedia = {
-                                overlayPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            },
-                            onPickAudioFile = {
-                                pendingAudioTargetTrack = 0
-                                audioPickerLauncher.launch(arrayOf("audio/*"))
-                            },
-                            onPickAudioToSlot = { slotIdx ->
-                                pendingAudioTargetTrack = slotIdx
-                                audioPickerLauncher.launch(arrayOf("audio/*"))
-                            },
-                            onImportFfxOrCube = { ffxImportLauncher.launch(arrayOf("*/*")) },
-                            onSelectClip = { viewModel.selectClip(it) },
-                            onSelectOverlay = { viewModel.selectOverlay(it) },
-                            onSelectEffectLayer = { viewModel.selectEffectLayer(it) },
-                            onSelectText = { viewModel.selectTextTrack(it) },
-                            onSelectAudio = { viewModel.selectAudioTrack(it) },
-                            onSelectClipKeyframe = { cid, kfid -> viewModel.selectClipKeyframe(cid, kfid) },
-                            onSelectTextKeyframe = { tid, kfid -> viewModel.selectTextKeyframe(tid, kfid) },
-                            onSelectClipVolumeKeyframe = { cid, kfid -> viewModel.selectClipVolumeKeyframe(cid, kfid) },
-                            onSelectAudioVolumeKeyframe = { aid, kfid -> viewModel.selectAudioVolumeKeyframe(aid, kfid) },
-                            onClearAllSelections = { viewModel.clearAllTrackSelections() },
-                            onCommitHistory = { viewModel.commitTimelineHistory() },
-                            onUpdatePlayhead = { viewModel.updatePlayhead(it) },
-                            onUpdateZoom = { viewModel.updateTimelineZoom(it) },
-                            onUndo = { viewModel.undo() },
-                            onRedo = { viewModel.redo() },
-                            onSplitClip = { viewModel.splitSelectedOrActiveClip() },
-                            onMoveClip = { cid, delta -> viewModel.moveVideoClip(cid, delta) },
-                            onMoveClipToTrack = { cid, targetTrack -> viewModel.moveVideoClipToTrack(cid, targetTrack) },
-                            onMoveOverlay = { oid, delta -> viewModel.moveOverlay(oid, delta) },
-                            onMoveEffect = { eid, delta -> viewModel.moveEffectLayer(eid, delta) },
-                            onMoveText = { tid, delta -> viewModel.moveTextTrack(tid, delta) },
-                            onMoveAudio = { aid, delta -> viewModel.moveAudioTrack(aid, delta) },
-                            onMoveAudioToSlot = { aid, slot -> viewModel.moveAudioToSlot(aid, slot) },
-                            onTrimClipEdge = { cid, isStart, delta -> viewModel.trimClipEdge(cid, isStart, delta) },
-                            onTrimOverlayEdge = { oid, isStart, delta -> viewModel.trimOverlayEdge(oid, isStart, delta) },
-                            onTrimEffectEdge = { eid, isStart, delta -> viewModel.trimEffectEdge(eid, isStart, delta) },
-                            onTrimTextEdge = { tid, isStart, delta -> viewModel.trimTextEdge(tid, isStart, delta) },
-                            onTrimAudioEdge = { aid, isStart, delta -> viewModel.trimAudioEdge(aid, isStart, delta) },
-                            onAddVideoTrack = { viewModel.addVideoTrack() },
-                            onToggleTrackHidden = { tid -> viewModel.toggleTrackHidden(tid) },
-                            onToggleTrackLocked = { tid -> viewModel.toggleTrackLocked(tid) },
-                            onToggleTrackMuted = { tid -> viewModel.toggleTrackMuted(tid) },
-                            onResizeTrackHeight = { tid, h -> viewModel.resizeTrackHeight(tid, h) },
-                            onDuplicateClip = { viewModel.duplicateSelectedClip() },
-                            onDeleteClip = { viewModel.deleteSelectedClip() },
-                            onFreezeClip = { viewModel.freezeSelectedClipAtPlayhead() },
-                            onReverseClip = { viewModel.toggleReverseSelectedClip(context) },
-                            onReverseMultipleClips = { ids, isBatchAll, revAudio ->
-                                viewModel.reverseMultipleClips(context, ids, isBatchAll, revAudio)
-                            },
-                            onSmoothAutoReverse = { viewModel.applySmoothAutoReverse(context) },
-                            onUpdateSmoothReverseConfig = { gid, cfg ->
-                                viewModel.updateSmoothReverseConfig(context, gid, cfg, commitHistory = false)
-                            },
-                            onResetClipAll = { viewModel.resetSelectedClipAll() },
-                            onMoveClipToOverlay = { viewModel.demoteSelectedClipToOverlay() },
-                            onToggleMuteClip = { viewModel.toggleMuteClip(it) },
-                            onToggleBeat = { viewModel.toggleBeatAtPlayhead() },
-                            onUpdateVolume = { v, rn, all -> viewModel.updateSelectedClipVolume(v, rn, all) },
-                            onAddClipVolumeKeyframe = { viewModel.addOrUpdateClipVolumeKeyframeAtPlayhead() },
-                            onDeleteClipVolumeKeyframe = { viewModel.deleteClipVolumeKeyframeAtPlayhead() },
-                            onDeleteAllClipVolumeKeyframes = { viewModel.deleteAllClipVolumeKeyframes() },
-                            onUpdateSpeed = { viewModel.updateSelectedClipSpeed(it) },
-                            onUpdateOpacity = { viewModel.updateSelectedClipOpacity(it) },
-                            onUpdateTransform = { viewModel.updateSelectedClipTransform(it) },
-                            onFillCanvas = { viewModel.fillSelectedClipCanvas() },
-                            onResetTransform = { viewModel.resetSelectedClipTransform() },
-                            onApplyPreviewVideoGesture = { z, px, py, rot -> viewModel.applyPreviewVideoGesture(z, px, py, rot) },
-                            onUpdateCrop = { viewModel.updateSelectedClipCrop(it) },
-                            onUpdateMask = { viewModel.updateSelectedClipMask(it) },
-                            onUpdateMotionBlur = { viewModel.updateSelectedClipMotionBlur(it) },
-                            onUpdateStabilize = { viewModel.updateSelectedClipStabilize(it) },
-                            onUpdateAnimation = { viewModel.updateSelectedClipAnimation(it) },
-                            onToggleKeyframeMode = { viewModel.toggleKeyframeMode() },
-                            onAddTransformKeyframe = { viewModel.addTransformKeyframeAtPlayhead() },
-                            onDeleteTransformKeyframe = { viewModel.deleteCurrentOrSelectedTransformKeyframe() },
-                            onDeleteAllTransformKeyframes = { viewModel.deleteAllTransformKeyframes() },
-                            onToggleKeyframe = { viewModel.toggleKeyframeAtPlayhead() },
-                            onSetSegmentGraph = { id, g -> viewModel.setKeyframeSegmentGraph(id, g) },
-                            onApplyEffect = { t, i -> viewModel.applyOrAddEffect(t, i) },
-                            onSplitEffect = { viewModel.splitEffectAtPlayhead(it) },
-                            onDuplicateEffect = { viewModel.duplicateEffectLayer(it) },
-                            onSetEffectObjectTarget = { id, all -> viewModel.setEffectObjectTarget(id, all) },
-                            onDeleteEffect = { viewModel.removeEffectLayer(it) },
-                            onApplyCapCutTimeslice = { viewModel.applyCapCutTimeslice() },
-                            onApplyNodeTimeslice = { viewModel.applyNodeTimeslice() },
-                            onUpdateTimeslice = { cfg, hist -> viewModel.updateTimesliceSettings(cfg, hist) },
-                            onToggleTimeslicePreview = { viewModel.toggleTimeslicePreview() },
-                            onRemoveTimeslice = { viewModel.removeTimeslice() },
-                            onSaveTimeslicePreset = { viewModel.saveTimesliceAsPreset() },
-                            onUpdateTransition = { id, t, d, all -> viewModel.updateTransition(id, t, d, all) },
-                            onUpdateAdjust = { viewModel.updateAdjust(it) },
-                            onAutoAdjust = { viewModel.applySmartAutoAdjust() },
-                            onResetAdjust = { viewModel.resetAdjust() },
-                            onSelectPreset = { viewModel.applyPreset(it) },
-                            onChangeFilterIntensity = { viewModel.setFilterIntensity(it) },
-                            onUpdateOverlay = { viewModel.updateOverlay(it) },
-                            onSplitOverlay = { viewModel.splitOverlayAtPlayhead(it) },
-                            onDuplicateOverlay = { viewModel.duplicateOverlay(it) },
-                            onDeleteOverlay = { viewModel.deleteOverlay(it) },
-                            onAddTextOrCaption = { txt, cap -> viewModel.addTextOrCaption(txt, cap) },
-                            onUpdateTextTrack = { viewModel.updateTextTrack(it) },
-                            onUpdateTextTransform = { px, py, z, rot, op, hist ->
-                                viewModel.updateSelectedTextTransform(px, py, z, rot, op, hist)
-                            },
-                            onSplitText = { viewModel.splitTextAtPlayhead(it) },
-                            onGenerateAutoCaptions = { viewModel.generateAutoCaptions() },
-                            onDeleteText = { viewModel.deleteTextTrack(it) },
-                            onUpdateAudioVolume = { id, v, rn -> viewModel.updateAudioVolume(id, v, rn) },
-                            onAddAudioVolumeKeyframe = { viewModel.addOrUpdateAudioVolumeKeyframeAtPlayhead(it) },
-                            onDeleteAudioVolumeKeyframe = { viewModel.deleteAudioVolumeKeyframeAtPlayhead(it) },
-                            onDeleteAllAudioVolumeKeyframes = { viewModel.deleteAllAudioVolumeKeyframes(it) },
-                            onSplitAudio = { viewModel.splitAudioAtPlayhead(it) },
-                            onDuplicateAudio = { viewModel.duplicateAudioTrack(it) },
-                            onDeleteAudio = { viewModel.deleteAudioTrack(it) },
-                            onToggleEndingCard = { viewModel.toggleEndingCard() },
-                            onSelectAspect = { viewModel.setAspectPreset(it) },
-                            onSelectBg = { viewModel.setCanvasBackground(it) },
-                            onCycleCanvasFit = { viewModel.cycleCanvasFitMode() },
-                            onToggleBypass = { viewModel.toggleBypass() },
-                            onStartExport = { viewModel.startHighQualityExport(it) },
-                            onCancelExport = { viewModel.cancelExport() },
-                            onResetExportState = { viewModel.resetExportState() },
-                            onSaveCopyAs = { record ->
-                                pendingVideoSaveCopy = record
-                                mp4SaveCopyLauncher.launch(record.outputFileName)
-                            },
-                            onShowToast = { viewModel.postStatusMessage(it) },
                         )
                     }
 
@@ -637,6 +395,457 @@ fun LunaApp() {
             },
         )
     }
+}
+
+private class EditorViewModelBindings(viewModel: StudioViewModel) {
+    val onSelectClip: (String?) -> Unit = viewModel::selectClip
+    val onSelectOverlay: (String?) -> Unit = viewModel::selectOverlay
+    val onSelectEffectLayer: (String?) -> Unit = viewModel::selectEffectLayer
+    val onSelectText: (String?) -> Unit = viewModel::selectTextTrack
+    val onSelectAudio: (String?) -> Unit = viewModel::selectAudioTrack
+    val onSelectClipKeyframe: (String, String) -> Unit = viewModel::selectClipKeyframe
+    val onSelectTextKeyframe: (String, String) -> Unit = viewModel::selectTextKeyframe
+    val onSelectClipVolumeKeyframe: (String, String) -> Unit = viewModel::selectClipVolumeKeyframe
+    val onSelectAudioVolumeKeyframe: (String, String) -> Unit = viewModel::selectAudioVolumeKeyframe
+    val onClearAllSelections: () -> Unit = viewModel::clearAllTrackSelections
+    val onCommitHistory: () -> Unit = viewModel::commitTimelineHistory
+    val onUpdatePlayhead: (Long) -> Unit = viewModel::updatePlayhead
+    val onUpdateZoom: (Float) -> Unit = viewModel::updateTimelineZoom
+    val onUndo: () -> Unit = viewModel::undo
+    val onRedo: () -> Unit = viewModel::redo
+    val onSplitClip: () -> Unit = viewModel::splitSelectedOrActiveClip
+    val onMoveClip: (String, Long) -> Unit = viewModel::moveVideoClip
+    val onMoveClipToTrack: (String, Int) -> Unit = viewModel::moveVideoClipToTrack
+    val onMoveOverlay: (String, Long) -> Unit = viewModel::moveOverlay
+    val onMoveEffect: (String, Long) -> Unit = viewModel::moveEffectLayer
+    val onMoveText: (String, Long) -> Unit = viewModel::moveTextTrack
+    val onMoveAudio: (String, Long) -> Unit = viewModel::moveAudioTrack
+    val onMoveAudioToSlot: (String, Int) -> Unit = viewModel::moveAudioToSlot
+    val onTrimClipEdge: (String, Boolean, Long) -> Unit = viewModel::trimClipEdge
+    val onTrimOverlayEdge: (String, Boolean, Long) -> Unit = viewModel::trimOverlayEdge
+    val onTrimEffectEdge: (String, Boolean, Long) -> Unit = viewModel::trimEffectEdge
+    val onTrimTextEdge: (String, Boolean, Long) -> Unit = viewModel::trimTextEdge
+    val onTrimAudioEdge: (String, Boolean, Long) -> Unit = viewModel::trimAudioEdge
+    val onAddVideoTrack: () -> Unit = viewModel::addVideoTrack
+    val onToggleTrackHidden: (String) -> Unit = viewModel::toggleTrackHidden
+    val onToggleTrackLocked: (String) -> Unit = viewModel::toggleTrackLocked
+    val onToggleTrackMuted: (String) -> Unit = viewModel::toggleTrackMuted
+    val onResizeTrackHeight: (String, Float) -> Unit = viewModel::resizeTrackHeight
+    val onDuplicateClip: () -> Unit = viewModel::duplicateSelectedClip
+    val onDeleteClip: () -> Unit = viewModel::deleteSelectedClip
+    val onFreezeClip: () -> Unit = viewModel::freezeSelectedClipAtPlayhead
+    val onResetClipAll: () -> Unit = viewModel::resetSelectedClipAll
+    val onMoveClipToOverlay: () -> Unit = viewModel::demoteSelectedClipToOverlay
+    val onToggleMuteClip: (String) -> Unit = viewModel::toggleMuteClip
+    val onToggleBeat: () -> Unit = viewModel::toggleBeatAtPlayhead
+    val onUpdateVolume: (Int, Boolean, Boolean) -> Unit = viewModel::updateSelectedClipVolume
+    val onAddClipVolumeKeyframe: () -> Unit = viewModel::addOrUpdateClipVolumeKeyframeAtPlayhead
+    val onDeleteClipVolumeKeyframe: () -> Unit = viewModel::deleteClipVolumeKeyframeAtPlayhead
+    val onDeleteAllClipVolumeKeyframes: () -> Unit = viewModel::deleteAllClipVolumeKeyframes
+    val onUpdateSpeed: (com.example.data.model.SpeedSettings) -> Unit = viewModel::updateSelectedClipSpeed
+    val onUpdateOpacity: (Float) -> Unit = viewModel::updateSelectedClipOpacity
+    val onUpdateTransform: (com.example.data.model.TransformSettings) -> Unit = viewModel::updateSelectedClipTransform
+    val onFillCanvas: () -> Unit = viewModel::fillSelectedClipCanvas
+    val onResetTransform: () -> Unit = viewModel::resetSelectedClipTransform
+    val onApplyPreviewVideoGesture: (Float, Float, Float, Float) -> Unit = viewModel::applyPreviewVideoGesture
+    val onUpdateCrop: (com.example.data.model.CropSettings) -> Unit = viewModel::updateSelectedClipCrop
+    val onUpdateMask: (com.example.data.model.MaskSettings) -> Unit = viewModel::updateSelectedClipMask
+    val onUpdateMotionBlur: (com.example.data.model.MotionBlurSettings) -> Unit = viewModel::updateSelectedClipMotionBlur
+    val onUpdateStabilize: (com.example.data.model.StabilizeMode) -> Unit = viewModel::updateSelectedClipStabilize
+    val onUpdateAnimation: (com.example.data.model.AnimationSettings) -> Unit = viewModel::updateSelectedClipAnimation
+    val onToggleKeyframeMode: () -> Unit = viewModel::toggleKeyframeMode
+    val onAddTransformKeyframe: () -> Unit = viewModel::addTransformKeyframeAtPlayhead
+    val onDeleteTransformKeyframe: () -> Unit = viewModel::deleteCurrentOrSelectedTransformKeyframe
+    val onDeleteAllTransformKeyframes: () -> Unit = viewModel::deleteAllTransformKeyframes
+    val onToggleKeyframe: () -> Unit = viewModel::toggleKeyframeAtPlayhead
+    val onSetSegmentGraph: (String, com.example.data.model.EasingGraph) -> Unit = viewModel::setKeyframeSegmentGraph
+    val onApplyEffect: (com.example.data.model.CapCutEffectType, Float) -> Unit = viewModel::applyOrAddEffect
+    val onSplitEffect: (String) -> Unit = viewModel::splitEffectAtPlayhead
+    val onDuplicateEffect: (String) -> Unit = viewModel::duplicateEffectLayer
+    val onSetEffectObjectTarget: (String, Boolean) -> Unit = viewModel::setEffectObjectTarget
+    val onDeleteEffect: (String) -> Unit = viewModel::removeEffectLayer
+    val onApplyCapCutTimeslice: () -> Unit = viewModel::applyCapCutTimeslice
+    val onApplyNodeTimeslice: () -> Unit = viewModel::applyNodeTimeslice
+    val onUpdateTimeslice: (com.example.data.model.TimesliceSettings, Boolean) -> Unit = viewModel::updateTimesliceSettings
+    val onToggleTimeslicePreview: () -> Unit = viewModel::toggleTimeslicePreview
+    val onRemoveTimeslice: () -> Unit = viewModel::removeTimeslice
+    val onSaveTimeslicePreset: () -> Unit = viewModel::saveTimesliceAsPreset
+    val onUpdateTransition: (String, com.example.data.model.TransitionType, Float, Boolean) -> Unit = viewModel::updateTransition
+    val onUpdateAdjust: (com.example.data.model.AdjustSettings) -> Unit = viewModel::updateAdjust
+    val onAutoAdjust: () -> Unit = viewModel::applySmartAutoAdjust
+    val onResetAdjust: () -> Unit = viewModel::resetAdjust
+    val onSelectPreset: (FfxPreset) -> Unit = viewModel::applyPreset
+    val onChangeFilterIntensity: (Float) -> Unit = viewModel::setFilterIntensity
+    val onUpdateOverlay: (com.example.data.model.OverlayTrackItem) -> Unit = viewModel::updateOverlay
+    val onSplitOverlay: (String) -> Unit = viewModel::splitOverlayAtPlayhead
+    val onDuplicateOverlay: (String) -> Unit = viewModel::duplicateOverlay
+    val onDeleteOverlay: (String) -> Unit = viewModel::deleteOverlay
+    val onAddTextOrCaption: (String, Boolean) -> Unit = viewModel::addTextOrCaption
+    val onUpdateTextTrack: (com.example.data.model.TextTrackItem) -> Unit = viewModel::updateTextTrack
+    val onUpdateTextTransform: (Float, Float, Float, Float, Float, Boolean) -> Unit = viewModel::updateSelectedTextTransform
+    val onSplitText: (String) -> Unit = viewModel::splitTextAtPlayhead
+    val onGenerateAutoCaptions: () -> Unit = viewModel::generateAutoCaptions
+    val onDeleteText: (String) -> Unit = viewModel::deleteTextTrack
+    val onUpdateAudioVolume: (String, Int, Boolean) -> Unit = viewModel::updateAudioVolume
+    val onAddAudioVolumeKeyframe: (String) -> Unit = viewModel::addOrUpdateAudioVolumeKeyframeAtPlayhead
+    val onDeleteAudioVolumeKeyframe: (String) -> Unit = viewModel::deleteAudioVolumeKeyframeAtPlayhead
+    val onDeleteAllAudioVolumeKeyframes: (String) -> Unit = viewModel::deleteAllAudioVolumeKeyframes
+    val onSplitAudio: (String) -> Unit = viewModel::splitAudioAtPlayhead
+    val onDuplicateAudio: (String) -> Unit = viewModel::duplicateAudioTrack
+    val onDeleteAudio: (String) -> Unit = viewModel::deleteAudioTrack
+    val onToggleEndingCard: () -> Unit = viewModel::toggleEndingCard
+    val onSelectAspect: (com.example.data.model.AspectPreset) -> Unit = viewModel::setAspectPreset
+    val onSelectBg: (Long) -> Unit = viewModel::setCanvasBackground
+    val onCycleCanvasFit: () -> Unit = viewModel::cycleCanvasFitMode
+    val onToggleBypass: () -> Unit = viewModel::toggleBypass
+    val onStartExport: (com.example.domain.video.ExportConfig) -> Unit = viewModel::startHighQualityExport
+    val onCancelExport: () -> Unit = viewModel::cancelExport
+    val onResetExportState: () -> Unit = viewModel::resetExportState
+    val onShowToast: (String) -> Unit = viewModel::postStatusMessage
+    val onSwitchEditorLayout: (com.example.data.model.EditorLayoutMode, Float) -> Unit = viewModel::switchEditorLayout
+    val onToggleDrawBonesMode: () -> Unit = viewModel::toggleDrawBonesMode
+    val onAddBoneAtPreview: (Float, Float) -> Unit = viewModel::addBoneAtPreview
+    val onCreateRootBone: () -> Unit = viewModel::createRootBone
+    val onCreateChildBone: () -> Unit = viewModel::createChildBone
+    val onSelectBone: (String?) -> Unit = viewModel::selectBone
+    val onUpdateBone: (com.example.data.model.RigBone, Boolean) -> Unit = viewModel::updateBone
+    val onDeleteBone: (String) -> Unit = viewModel::deleteBone
+    val onAttachBoneToSelected: (String, String?) -> Unit = viewModel::attachBoneToSelected
+    val onPreviewCatalogEffect: (com.example.data.model.CatalogEffectSpec?) -> Unit = viewModel::previewCatalogEffectSpec
+    val onAddEffectFromCatalog: (com.example.data.model.CatalogEffectSpec) -> Unit = viewModel::addEffectFromCatalog
+    val onApplyOrUpdateCutCatalogEffect: (com.example.data.model.CatalogEffectSpec) -> Unit = viewModel::applyOrUpdateCutCatalogEffect
+    val onToggleEffectEnabled: (String) -> Unit = viewModel::toggleEffectEnabled
+    val onMoveEffectOrder: (String, Int) -> Unit = viewModel::moveEffectOrder
+    val onUpdateEffectParams: (String, Float, Float, Float, Float, Float, Boolean) -> Unit = viewModel::updateEffectParams
+    val onResetEffectParams: (String) -> Unit = viewModel::resetEffectParams
+    val onToggleEffectFavorite: (String) -> Unit = viewModel::toggleEffectFavorite
+    val onSetFitPresetToClip: (Boolean) -> Unit = viewModel::setFitPresetToClip
+    val onApplyPresetWithFit: (FfxPreset) -> Unit = viewModel::applyPresetWithFit
+    val onTogglePresetFavorite: (FfxPreset) -> Unit = viewModel::toggleFavorite
+    val onSetPresetFolder: (FfxPreset, String) -> Unit = viewModel::setPresetFolder
+    val onApplyCompositionSettings: (com.example.data.model.AspectPreset, Int, Int, String, Int, Long) -> Unit = viewModel::applyCompositionSettings
+    val onFlipSelectedHorizontal: () -> Unit = viewModel::flipSelectedHorizontal
+    val onFlipSelectedVertical: () -> Unit = viewModel::flipSelectedVertical
+    val onApplyCanvasFitToSelected: (com.example.data.model.CanvasFitMode) -> Unit = viewModel::applyCanvasFitToSelected
+    val onToggleClippingMaskSelected: () -> Unit = viewModel::toggleClippingMaskSelected
+    val onToggleMagneticSnapping: () -> Unit = viewModel::toggleMagneticSnapping
+    val onUpdateSelectedClipProProps: (Boolean, (com.example.data.model.VideoClipSegment) -> com.example.data.model.VideoClipSegment) -> Unit = viewModel::updateSelectedClipProProps
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun EditorRouteHost(
+    viewModel: StudioViewModel,
+    presetsState: UiState<List<FfxPreset>>,
+    onImportFfxOrCube: () -> Unit,
+    onSaveCopyAs: (ExportRecord) -> Unit,
+    onNavigateBackHome: () -> Unit,
+) {
+    val context = LocalContext.current
+    val bindings = remember(viewModel) { EditorViewModelBindings(viewModel) }
+    val selectedVideo by viewModel.selectedVideo.collectAsStateWithLifecycle()
+    val filmstrip by viewModel.filmstripThumbnails.collectAsStateWithLifecycle()
+    val clipThumbnails by viewModel.clipThumbnails.collectAsStateWithLifecycle()
+    val autosaveStatus by viewModel.autosaveStatus.collectAsStateWithLifecycle()
+    val reverseProgress by viewModel.reverseProgress.collectAsStateWithLifecycle()
+    val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val bypassEffects by viewModel.bypassEffects.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+
+    val aspectPreset by viewModel.aspectPreset.collectAsStateWithLifecycle()
+    val projectResolution by viewModel.projectResolution.collectAsStateWithLifecycle()
+    val projectFps by viewModel.projectFps.collectAsStateWithLifecycle()
+    val canvasFitMode by viewModel.canvasFitMode.collectAsStateWithLifecycle()
+    val selectedClipId by viewModel.selectedClipId.collectAsStateWithLifecycle()
+    val selectedOverlayId by viewModel.selectedOverlayId.collectAsStateWithLifecycle()
+    val selectedEffectId by viewModel.selectedEffectId.collectAsStateWithLifecycle()
+    val selectedTextId by viewModel.selectedTextId.collectAsStateWithLifecycle()
+    val selectedAudioId by viewModel.selectedAudioId.collectAsStateWithLifecycle()
+    val keyframeModeEnabled by viewModel.keyframeModeEnabled.collectAsStateWithLifecycle()
+    val selectedKeyframeId by viewModel.selectedKeyframeId.collectAsStateWithLifecycle()
+    val selectedVolumeKeyframeId by viewModel.selectedVolumeKeyframeId.collectAsStateWithLifecycle()
+    val playheadMs by viewModel.playheadMs.collectAsStateWithLifecycle()
+    val timelineZoom by viewModel.timelineZoom.collectAsStateWithLifecycle()
+    val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
+    val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
+    val projectTitle by viewModel.projectTitle.collectAsStateWithLifecycle()
+    val customCanvasWidth by viewModel.customCanvasWidth.collectAsStateWithLifecycle()
+    val customCanvasHeight by viewModel.customCanvasHeight.collectAsStateWithLifecycle()
+    val layoutGlitchNonce by viewModel.layoutGlitchNonce.collectAsStateWithLifecycle()
+    val selectedBoneId by viewModel.selectedBoneId.collectAsStateWithLifecycle()
+    val isDrawingBoneMode by viewModel.isDrawingBoneMode.collectAsStateWithLifecycle()
+    val previewCatalogEffect by viewModel.previewCatalogEffect.collectAsStateWithLifecycle()
+
+    var pendingVideoTargetTrack by remember { mutableIntStateOf(0) }
+    var pendingAudioTargetTrack by remember { mutableIntStateOf(0) }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.selectVideo(context, uri) },
+    )
+    val appendClipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            val target = pendingVideoTargetTrack
+            pendingVideoTargetTrack = 0
+            if (uri != null) viewModel.selectVideo(context, uri, appendNew = true, targetTrackIndex = target)
+        },
+    )
+    val replaceClipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri -> if (uri != null) viewModel.selectVideo(context, uri, replaceSelectedClip = true) },
+    )
+    val overlayPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = { uri ->
+            if (uri != null) {
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                viewModel.addOverlayMedia(context, uri, isVideo = mime.startsWith("video"))
+            }
+        },
+    )
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            val targetSlot = pendingAudioTargetTrack
+            pendingAudioTargetTrack = 0
+            if (uri != null) viewModel.addAudioTrack(context, uri, targetTrackIndex = targetSlot)
+        },
+    )
+    val multiPresetImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                viewModel.importPresetsFromUris(context, uris)
+            }
+        },
+    )
+    val projectZipShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+        onResult = { destUri ->
+            if (destUri != null) {
+                viewModel.writeProjectZipToUri(context, destUri)
+            }
+        },
+    )
+
+    LaunchedEffect(Unit) {
+        viewModel.restoreProjectThumbnailsIfNeeded(context)
+    }
+    val spans = remember(snapshot.clips) { viewModel.clipSpans() }
+    val totalDurationMs = remember(snapshot) { viewModel.totalTimelineDurationMs() }
+
+    StudioScreen(
+        snapshot = snapshot,
+        spans = spans,
+        aspectPreset = aspectPreset,
+        projectResolution = projectResolution,
+        projectFps = projectFps,
+        canvasFitMode = canvasFitMode,
+        selectedVideo = selectedVideo,
+        filmstrip = filmstrip,
+        clipThumbnails = clipThumbnails,
+        autosaveStatus = autosaveStatus,
+        reverseProgress = reverseProgress,
+        selectedClipId = selectedClipId,
+        selectedOverlayId = selectedOverlayId,
+        selectedEffectId = selectedEffectId,
+        selectedTextId = selectedTextId,
+        selectedAudioId = selectedAudioId,
+        keyframeModeEnabled = keyframeModeEnabled,
+        selectedKeyframeId = selectedKeyframeId,
+        selectedVolumeKeyframeId = selectedVolumeKeyframeId,
+        playheadMs = playheadMs,
+        totalDurationMs = totalDurationMs,
+        timelineZoom = timelineZoom,
+        canUndo = canUndo,
+        canRedo = canRedo,
+        bypassEffects = bypassEffects,
+        presetsState = presetsState,
+        exportState = exportState,
+        onNavigateBackHome = onNavigateBackHome,
+        onPickVideo = {
+            pendingVideoTargetTrack = 0
+            videoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        },
+        onAppendVideoClip = {
+            pendingVideoTargetTrack = 0
+            appendClipLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        },
+        onAppendVideoClipToTrack = { trackIdx ->
+            pendingVideoTargetTrack = trackIdx
+            appendClipLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        },
+        onReplaceClipVideo = {
+            replaceClipLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+        },
+        onPickOverlayMedia = {
+            overlayPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        },
+        onPickAudioFile = {
+            pendingAudioTargetTrack = 0
+            audioPickerLauncher.launch(arrayOf("audio/*"))
+        },
+        onPickAudioToSlot = { slotIdx ->
+            pendingAudioTargetTrack = slotIdx
+            audioPickerLauncher.launch(arrayOf("audio/*"))
+        },
+        onImportFfxOrCube = onImportFfxOrCube,
+        onSelectClip = bindings.onSelectClip,
+        onSelectOverlay = bindings.onSelectOverlay,
+        onSelectEffectLayer = bindings.onSelectEffectLayer,
+        onSelectText = bindings.onSelectText,
+        onSelectAudio = bindings.onSelectAudio,
+        onSelectClipKeyframe = bindings.onSelectClipKeyframe,
+        onSelectTextKeyframe = bindings.onSelectTextKeyframe,
+        onSelectClipVolumeKeyframe = bindings.onSelectClipVolumeKeyframe,
+        onSelectAudioVolumeKeyframe = bindings.onSelectAudioVolumeKeyframe,
+        onClearAllSelections = bindings.onClearAllSelections,
+        onCommitHistory = bindings.onCommitHistory,
+        onUpdatePlayhead = bindings.onUpdatePlayhead,
+        onUpdateZoom = bindings.onUpdateZoom,
+        onUndo = bindings.onUndo,
+        onRedo = bindings.onRedo,
+        onSplitClip = bindings.onSplitClip,
+        onMoveClip = bindings.onMoveClip,
+        onMoveClipToTrack = bindings.onMoveClipToTrack,
+        onMoveOverlay = bindings.onMoveOverlay,
+        onMoveEffect = bindings.onMoveEffect,
+        onMoveText = bindings.onMoveText,
+        onMoveAudio = bindings.onMoveAudio,
+        onMoveAudioToSlot = bindings.onMoveAudioToSlot,
+        onTrimClipEdge = bindings.onTrimClipEdge,
+        onTrimOverlayEdge = bindings.onTrimOverlayEdge,
+        onTrimEffectEdge = bindings.onTrimEffectEdge,
+        onTrimTextEdge = bindings.onTrimTextEdge,
+        onTrimAudioEdge = bindings.onTrimAudioEdge,
+        onAddVideoTrack = bindings.onAddVideoTrack,
+        onToggleTrackHidden = bindings.onToggleTrackHidden,
+        onToggleTrackLocked = bindings.onToggleTrackLocked,
+        onToggleTrackMuted = bindings.onToggleTrackMuted,
+        onResizeTrackHeight = bindings.onResizeTrackHeight,
+        onDuplicateClip = bindings.onDuplicateClip,
+        onDeleteClip = bindings.onDeleteClip,
+        onFreezeClip = bindings.onFreezeClip,
+        onReverseClip = { viewModel.toggleReverseSelectedClip(context) },
+        onReverseMultipleClips = { ids, isBatchAll, revAudio ->
+            viewModel.reverseMultipleClips(context, ids, isBatchAll, revAudio)
+        },
+        onSmoothAutoReverse = { viewModel.applySmoothAutoReverse(context) },
+        onUpdateSmoothReverseConfig = { gid, cfg ->
+            viewModel.updateSmoothReverseConfig(context, gid, cfg, commitHistory = false)
+        },
+        onResetClipAll = bindings.onResetClipAll,
+        onMoveClipToOverlay = bindings.onMoveClipToOverlay,
+        onToggleMuteClip = bindings.onToggleMuteClip,
+        onToggleBeat = bindings.onToggleBeat,
+        onUpdateVolume = bindings.onUpdateVolume,
+        onAddClipVolumeKeyframe = bindings.onAddClipVolumeKeyframe,
+        onDeleteClipVolumeKeyframe = bindings.onDeleteClipVolumeKeyframe,
+        onDeleteAllClipVolumeKeyframes = bindings.onDeleteAllClipVolumeKeyframes,
+        onUpdateSpeed = bindings.onUpdateSpeed,
+        onUpdateOpacity = bindings.onUpdateOpacity,
+        onUpdateTransform = bindings.onUpdateTransform,
+        onFillCanvas = bindings.onFillCanvas,
+        onResetTransform = bindings.onResetTransform,
+        onApplyPreviewVideoGesture = bindings.onApplyPreviewVideoGesture,
+        onUpdateCrop = bindings.onUpdateCrop,
+        onUpdateMask = bindings.onUpdateMask,
+        onUpdateMotionBlur = bindings.onUpdateMotionBlur,
+        onUpdateStabilize = bindings.onUpdateStabilize,
+        onUpdateAnimation = bindings.onUpdateAnimation,
+        onToggleKeyframeMode = bindings.onToggleKeyframeMode,
+        onAddTransformKeyframe = bindings.onAddTransformKeyframe,
+        onDeleteTransformKeyframe = bindings.onDeleteTransformKeyframe,
+        onDeleteAllTransformKeyframes = bindings.onDeleteAllTransformKeyframes,
+        onToggleKeyframe = bindings.onToggleKeyframe,
+        onSetSegmentGraph = bindings.onSetSegmentGraph,
+        onApplyEffect = bindings.onApplyEffect,
+        onSplitEffect = bindings.onSplitEffect,
+        onDuplicateEffect = bindings.onDuplicateEffect,
+        onSetEffectObjectTarget = bindings.onSetEffectObjectTarget,
+        onDeleteEffect = bindings.onDeleteEffect,
+        onApplyCapCutTimeslice = bindings.onApplyCapCutTimeslice,
+        onApplyNodeTimeslice = bindings.onApplyNodeTimeslice,
+        onUpdateTimeslice = bindings.onUpdateTimeslice,
+        onToggleTimeslicePreview = bindings.onToggleTimeslicePreview,
+        onRemoveTimeslice = bindings.onRemoveTimeslice,
+        onSaveTimeslicePreset = bindings.onSaveTimeslicePreset,
+        onUpdateTransition = bindings.onUpdateTransition,
+        onUpdateAdjust = bindings.onUpdateAdjust,
+        onAutoAdjust = bindings.onAutoAdjust,
+        onResetAdjust = bindings.onResetAdjust,
+        onSelectPreset = bindings.onSelectPreset,
+        onChangeFilterIntensity = bindings.onChangeFilterIntensity,
+        onUpdateOverlay = bindings.onUpdateOverlay,
+        onSplitOverlay = bindings.onSplitOverlay,
+        onDuplicateOverlay = bindings.onDuplicateOverlay,
+        onDeleteOverlay = bindings.onDeleteOverlay,
+        onAddTextOrCaption = bindings.onAddTextOrCaption,
+        onUpdateTextTrack = bindings.onUpdateTextTrack,
+        onUpdateTextTransform = bindings.onUpdateTextTransform,
+        onSplitText = bindings.onSplitText,
+        onGenerateAutoCaptions = bindings.onGenerateAutoCaptions,
+        onDeleteText = bindings.onDeleteText,
+        onUpdateAudioVolume = bindings.onUpdateAudioVolume,
+        onAddAudioVolumeKeyframe = bindings.onAddAudioVolumeKeyframe,
+        onDeleteAudioVolumeKeyframe = bindings.onDeleteAudioVolumeKeyframe,
+        onDeleteAllAudioVolumeKeyframes = bindings.onDeleteAllAudioVolumeKeyframes,
+        onSplitAudio = bindings.onSplitAudio,
+        onDuplicateAudio = bindings.onDuplicateAudio,
+        onDeleteAudio = bindings.onDeleteAudio,
+        onToggleEndingCard = bindings.onToggleEndingCard,
+        onSelectAspect = bindings.onSelectAspect,
+        onSelectBg = bindings.onSelectBg,
+        onCycleCanvasFit = bindings.onCycleCanvasFit,
+        onToggleBypass = bindings.onToggleBypass,
+        onStartExport = bindings.onStartExport,
+        onCancelExport = bindings.onCancelExport,
+        onResetExportState = bindings.onResetExportState,
+        onSaveCopyAs = onSaveCopyAs,
+        onShowToast = bindings.onShowToast,
+        customCanvasWidth = customCanvasWidth,
+        customCanvasHeight = customCanvasHeight,
+        layoutGlitchNonce = layoutGlitchNonce,
+        selectedBoneId = selectedBoneId,
+        isDrawingBoneMode = isDrawingBoneMode,
+        previewCatalogEffect = previewCatalogEffect,
+        onSwitchEditorLayout = bindings.onSwitchEditorLayout,
+        onToggleDrawBonesMode = bindings.onToggleDrawBonesMode,
+        onAddBoneAtPreview = bindings.onAddBoneAtPreview,
+        onCreateRootBone = bindings.onCreateRootBone,
+        onCreateChildBone = bindings.onCreateChildBone,
+        onSelectBone = bindings.onSelectBone,
+        onUpdateBone = bindings.onUpdateBone,
+        onDeleteBone = bindings.onDeleteBone,
+        onAttachBoneToSelected = bindings.onAttachBoneToSelected,
+        onPreviewCatalogEffect = bindings.onPreviewCatalogEffect,
+        onAddEffectFromCatalog = bindings.onAddEffectFromCatalog,
+        onApplyOrUpdateCutCatalogEffect = bindings.onApplyOrUpdateCutCatalogEffect,
+        onToggleEffectEnabled = bindings.onToggleEffectEnabled,
+        onMoveEffectOrder = bindings.onMoveEffectOrder,
+        onUpdateEffectParams = bindings.onUpdateEffectParams,
+        onResetEffectParams = bindings.onResetEffectParams,
+        onToggleEffectFavorite = bindings.onToggleEffectFavorite,
+        onSetFitPresetToClip = bindings.onSetFitPresetToClip,
+        onApplyPresetWithFit = bindings.onApplyPresetWithFit,
+        onTogglePresetFavorite = bindings.onTogglePresetFavorite,
+        onSetPresetFolder = bindings.onSetPresetFolder,
+        onImportMultiplePresets = { multiPresetImportLauncher.launch(arrayOf("*/*")) },
+        onApplyCompositionSettings = bindings.onApplyCompositionSettings,
+        onFlipSelectedHorizontal = bindings.onFlipSelectedHorizontal,
+        onFlipSelectedVertical = bindings.onFlipSelectedVertical,
+        onApplyCanvasFitToSelected = bindings.onApplyCanvasFitToSelected,
+        onToggleClippingMaskSelected = bindings.onToggleClippingMaskSelected,
+        onToggleMagneticSnapping = bindings.onToggleMagneticSnapping,
+        onPreRenderPreview = { viewModel.preRenderPreviewCache(context) },
+        onShareProjectZip = {
+            val safeName = projectTitle.ifBlank { "LUNA_Project" }
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            projectZipShareLauncher.launch("$safeName.zip")
+        },
+        onUpdateSelectedClipProProps = bindings.onUpdateSelectedClipProProps,
+    )
 }
 
 @Composable

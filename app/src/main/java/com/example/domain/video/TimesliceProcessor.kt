@@ -103,6 +103,9 @@ object TimesliceCompositor {
                         RectF(0f, top, width, top + targetH)
                     }
                 }
+                CanvasFitMode.STRETCH -> {
+                    RectF(0f, 0f, width, height)
+                }
             }
         }
 

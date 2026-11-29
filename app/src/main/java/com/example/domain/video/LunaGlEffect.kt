@@ -20,7 +20,6 @@ import com.example.data.model.KeyframeNode
 import com.example.data.model.MaskShape
 import com.example.data.model.MotionBlurSettings
 import com.example.data.model.TransformSettings
-import com.example.data.model.TransitionSpec
 import com.example.data.model.TransitionType
 import com.example.data.model.VideoEffectLayer
 import kotlin.math.abs
@@ -29,6 +28,14 @@ data class TimedTransitionWindow(
     val boundaryMs: Long,
     val type: TransitionType,
     val durationMs: Long,
+)
+
+data class CapCutGhostWindow(
+    val cutMs: Long,
+    val halfWindowMs: Long = 400L,
+    val amount: Float = 35f,
+    val speed: Float = 60f,
+    val rotateDeg: Float = 15f,
 )
 
 data class LunaShaderParams(
@@ -55,9 +62,14 @@ data class LunaShaderParams(
     val clipDurationMs: Long = 8_000L,
     val animation: AnimationSettings = AnimationSettings(),
     val transitions: List<TimedTransitionWindow> = emptyList(),
+    val capcutGhostWindows: List<CapCutGhostWindow> = emptyList(),
     val opacityScale: Float = 1f,
     val timelineOffsetMs: Long = 0L,
     val cutFlashPunchOnStart: Boolean = false,
+    val useChainPasses: Boolean = true,
+    val removeBackground: Boolean = false,
+    val depthAmount: Float = 0f,
+    val bones: List<com.example.data.model.RigBone> = emptyList(),
 )
 
 @UnstableApi
@@ -79,50 +91,33 @@ private class LunaShaderProgram(
 ) : BaseGlShaderProgram(useHdr, 1) {
 
     private var glProgram: GlProgram? = null
+    private var passthroughProgram: GlProgram? = null
     private var width = 1
     private var height = 1
-    private var historyTexId = 0
-    private var historyW = 0
-    private var historyH = 0
-    private var hasHistory = false
+
+    // Clean 3-previous-frame ring buffer (never stores recursive output -> zero purple smear)
+    private val prevTexIds = IntArray(3)
+    private val prevValid = BooleanArray(3)
+    private var ringWriteIdx = 0
+    private var ringTexW = 0
+    private var ringTexH = 0
+    private var copyFboId = 0
     private var lastPtsUs = Long.MIN_VALUE
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth.coerceAtLeast(1)
         height = inputHeight.coerceAtLeast(1)
-        if (historyTexId == 0 || historyW != width || historyH != height) {
-            if (historyTexId != 0) {
-                runCatching { GLES20.glDeleteTextures(1, intArrayOf(historyTexId), 0) }
-                historyTexId = 0
-            }
-            val ids = IntArray(1)
-            GLES20.glGenTextures(1, ids, 0)
-            historyTexId = ids[0]
-            if (historyTexId != 0) {
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexId)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-                GLES20.glTexImage2D(
-                    GLES20.GL_TEXTURE_2D,
-                    0,
-                    GLES20.GL_RGBA,
-                    width,
-                    height,
-                    0,
-                    GLES20.GL_RGBA,
-                    GLES20.GL_UNSIGNED_BYTE,
-                    null,
-                )
-                historyW = width
-                historyH = height
-                hasHistory = false
-            }
-        }
+        ensureRingBuffer(width, height)
         if (glProgram == null) {
             try {
                 glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER).apply {
+                    setBufferAttribute(
+                        "aFramePosition",
+                        GlUtil.getNormalizedCoordinateBounds(),
+                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                    )
+                }
+                passthroughProgram = GlProgram(VERTEX_SHADER, PASSTHROUGH_FRAGMENT_SHADER).apply {
                     setBufferAttribute(
                         "aFramePosition",
                         GlUtil.getNormalizedCoordinateBounds(),
@@ -134,6 +129,59 @@ private class LunaShaderProgram(
             }
         }
         return Size(width, height)
+    }
+
+    private fun ensureRingBuffer(w: Int, h: Int) {
+        if (ringTexW == w && ringTexH == h && prevTexIds.all { it != 0 } && copyFboId != 0) {
+            return
+        }
+        deleteRingResources()
+        val fbos = IntArray(1)
+        GLES20.glGenFramebuffers(1, fbos, 0)
+        copyFboId = fbos[0]
+
+        GLES20.glGenTextures(3, prevTexIds, 0)
+        for (i in 0 until 3) {
+            val tid = prevTexIds[i]
+            if (tid != 0) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tid)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D,
+                    0,
+                    GLES20.GL_RGBA,
+                    w,
+                    h,
+                    0,
+                    GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE,
+                    null,
+                )
+            }
+            prevValid[i] = false
+        }
+        ringTexW = w
+        ringTexH = h
+        ringWriteIdx = 0
+    }
+
+    private fun deleteRingResources() {
+        if (prevTexIds.any { it != 0 }) {
+            runCatching { GLES20.glDeleteTextures(3, prevTexIds, 0) }
+            for (i in 0 until 3) {
+                prevTexIds[i] = 0
+                prevValid[i] = false
+            }
+        }
+        if (copyFboId != 0) {
+            runCatching { GLES20.glDeleteFramebuffers(1, intArrayOf(copyFboId), 0) }
+            copyFboId = 0
+        }
+        ringTexW = 0
+        ringTexH = 0
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -156,6 +204,13 @@ private class LunaShaderProgram(
             null
         } else {
             params.effectLayers.lastOrNull { fx ->
+                val key = fx.resolvedShaderKey()
+                val allowedInBase = if (params.useChainPasses) {
+                    fx.isEnabled && key == "delay_glitch"
+                } else {
+                    fx.isEnabled && fx.type.code in 1..13
+                }
+                if (!allowedInBase) return@lastOrNull false
                 val hasNextContiguous = params.effectLayers.any { other ->
                     other.id != fx.id && abs(other.startMs - fx.endMs) <= 20L
                 }
@@ -165,6 +220,32 @@ private class LunaShaderProgram(
                     playheadMs = timelineMs,
                     hasNextContiguous = hasNextContiguous,
                 )
+            }
+        }
+
+        // Exact 0.8s CapCut/LUNA Cut ghost window (+/- 400ms around cut seam, smooth bell fade in/out)
+        var ghostEnv = 0f
+        var ghostAmt = 35f
+        var ghostSpd = 60f
+        var ghostRotDeg = 15f
+        var shouldWarmRing = activeFx?.type?.code == 13
+        if (!params.bypass && params.capcutGhostWindows.isNotEmpty()) {
+            for (gw in params.capcutGhostWindows) {
+                val half = gw.halfWindowMs.coerceIn(200L, 600L)
+                val dist = abs(timelineMs - gw.cutMs)
+                if (dist <= half + 220L) {
+                    shouldWarmRing = true
+                }
+                if (dist <= half) {
+                    val u = (1f - (dist.toFloat() / half.toFloat())).coerceIn(0f, 1f)
+                    val bell = u * u * (3f - 2f * u)
+                    if (bell > ghostEnv) {
+                        ghostEnv = bell
+                        ghostAmt = gw.amount.coerceIn(0f, 100f)
+                        ghostSpd = gw.speed.coerceIn(0f, 100f)
+                        ghostRotDeg = gw.rotateDeg.coerceIn(-20f, 20f)
+                    }
+                }
             }
         }
 
@@ -205,9 +286,9 @@ private class LunaShaderProgram(
                     timelineMs <= tr.boundaryMs + half
                 ) {
                     transCode = tr.type.code
-                    // Triangle bell 0 -> 1 (at cut) -> 0
                     val dist = abs(timelineMs - tr.boundaryMs).toFloat() / half.toFloat()
-                    transProg = (1f - dist).coerceIn(0f, 1f)
+                    val linear = (1f - dist).coerceIn(0f, 1f)
+                    transProg = linear * linear * (3f - 2f * linear)
                     break
                 }
             }
@@ -217,25 +298,33 @@ private class LunaShaderProgram(
             cutFlashAmt = (1f - (timeMs / 55f)).coerceIn(0f, 1f)
         }
 
-        if (lastPtsUs == Long.MIN_VALUE || abs(presentationTimeUs - lastPtsUs) > 150_000L) {
-            hasHistory = false
+        // Invalidate previous-frame ring on seek/discontinuity (>180ms jump or scrub restart)
+        if (lastPtsUs == Long.MIN_VALUE || abs(presentationTimeUs - lastPtsUs) > 180_000L) {
+            for (i in 0 until 3) prevValid[i] = false
         }
         lastPtsUs = presentationTimeUs
+
+        val slotMinus1 = (ringWriteIdx + 2) % 3
+        val slotMinus2 = (ringWriteIdx + 1) % 3
+        val slotMinus3 = ringWriteIdx
 
         try {
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            val histTex = if (hasHistory && historyTexId != 0) historyTexId else inputTexId
-            program.setSamplerTexIdUniform("uHistorySampler", histTex, 1)
-            program.setFloatUniform("uHasHistory", if (hasHistory && historyTexId != 0) 1f else 0f)
+            val tex1 = if (prevValid[slotMinus1] && prevTexIds[slotMinus1] != 0) prevTexIds[slotMinus1] else inputTexId
+            val tex2 = if (prevValid[slotMinus2] && prevTexIds[slotMinus2] != 0) prevTexIds[slotMinus2] else tex1
+            val tex3 = if (prevValid[slotMinus3] && prevTexIds[slotMinus3] != 0) prevTexIds[slotMinus3] else tex2
+
+            program.setSamplerTexIdUniform("uPrevTex1", tex1, 1)
+            program.setSamplerTexIdUniform("uPrevTex2", tex2, 2)
+            program.setSamplerTexIdUniform("uPrevTex3", tex3, 3)
+            program.setFloatUniform("uPrevValid1", if (prevValid[slotMinus1] && prevTexIds[slotMinus1] != 0) 1f else 0f)
+            program.setFloatUniform("uPrevValid2", if (prevValid[slotMinus2] && prevTexIds[slotMinus2] != 0) 1f else 0f)
+            program.setFloatUniform("uPrevValid3", if (prevValid[slotMinus3] && prevTexIds[slotMinus3] != 0) 1f else 0f)
+
             program.setFloatUniform("uTimeSec", tSec)
             program.setFloatsUniform("uTexelSize", floatArrayOf(1f / width, 1f / height))
-
-            if (params.bypass) {
-                program.setFloatUniform("uBypass", 1f)
-            } else {
-                program.setFloatUniform("uBypass", 0f)
-            }
+            program.setFloatUniform("uBypass", if (params.bypass) 1f else 0f)
 
             val bright = ((evaluated.brightness / 50f) * 0.45f + params.presetExposure * 0.4f).coerceIn(-0.9f, 0.9f)
             val contr = (1f + (evaluated.contrast / 50f) * 0.65f + params.presetContrast * 0.6f).coerceIn(0.25f, 2.2f)
@@ -260,8 +349,13 @@ private class LunaShaderProgram(
 
             program.setIntUniform("uEffectCode", activeFx?.type?.code ?: 0)
             program.setFloatUniform("uEffectIntensity", activeFx?.intensity ?: 0f)
-            program.setFloatUniform("uDelaySpeed", ((activeFx?.speed ?: 100f) / 100f).coerceIn(0f, 1f))
-            program.setFloatUniform("uDelayRotateRad", Math.toRadians((activeFx?.rotateDeg ?: 15f).toDouble()).toFloat())
+            program.setFloatUniform("uDelaySpeed", ((activeFx?.speed ?: 60f) / 100f).coerceIn(0f, 1f))
+            program.setFloatUniform("uDelayRotateRad", Math.toRadians((activeFx?.rotateDeg ?: 15f).coerceIn(-20f, 20f).toDouble()).toFloat())
+
+            program.setFloatUniform("uGhostEnv", ghostEnv)
+            program.setFloatUniform("uGhostAmount", ghostAmt)
+            program.setFloatUniform("uGhostSpeed", ghostSpd)
+            program.setFloatUniform("uGhostRotateRad", Math.toRadians(ghostRotDeg.toDouble()).toFloat())
 
             program.setIntUniform("uMaskCode", if (params.bypass) 0 else params.maskShape.code)
             program.setFloatUniform("uMaskScale", params.maskScale.coerceIn(0.15f, 1.4f))
@@ -279,14 +373,11 @@ private class LunaShaderProgram(
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-            if (activeFx?.type?.code == 13 && historyTexId != 0) {
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, historyTexId)
-                GLES20.glCopyTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height)
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                hasHistory = true
-            } else {
-                hasHistory = false
+            // Store clean inputTexId frame (not the processed output!) into the 3-frame ring buffer
+            if (!params.bypass && shouldWarmRing && copyFboId != 0 && prevTexIds[ringWriteIdx] != 0) {
+                captureCleanInputFrameToRing(inputTexId, ringWriteIdx)
+            } else if (!shouldWarmRing) {
+                for (i in 0 until 3) prevValid[i] = false
             }
 
             GlUtil.checkGlError()
@@ -295,18 +386,44 @@ private class LunaShaderProgram(
         }
     }
 
+    private fun captureCleanInputFrameToRing(inputTexId: Int, targetSlot: Int) {
+        val copyProg = passthroughProgram ?: return
+        val savedFbo = IntArray(1)
+        val savedViewport = IntArray(4)
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, savedViewport, 0)
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, copyFboId)
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER,
+            GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D,
+            prevTexIds[targetSlot],
+            0,
+        )
+        if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            GLES20.glViewport(0, 0, width, height)
+            copyProg.use()
+            copyProg.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            copyProg.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            prevValid[targetSlot] = true
+            ringWriteIdx = (targetSlot + 1) % 3
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, savedFbo[0])
+        GLES20.glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+    }
+
     override fun release() {
         super.release()
         try {
-            if (historyTexId != 0) {
-                GLES20.glDeleteTextures(1, intArrayOf(historyTexId), 0)
-                historyTexId = 0
-            }
+            deleteRingResources()
+            passthroughProgram?.delete()
             glProgram?.delete()
         } catch (_: Exception) {
         }
+        passthroughProgram = null
         glProgram = null
-        hasHistory = false
     }
 
     private companion object {
@@ -319,11 +436,24 @@ void main() {
 }
 """
 
+        const val PASSTHROUGH_FRAGMENT_SHADER = """
+precision mediump float;
+uniform sampler2D uTexSampler;
+varying vec2 vTexSamplingCoord;
+void main() {
+    gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
+}
+"""
+
         const val FRAGMENT_SHADER = """
 precision mediump float;
 uniform sampler2D uTexSampler;
-uniform sampler2D uHistorySampler;
-uniform float uHasHistory;
+uniform sampler2D uPrevTex1;
+uniform sampler2D uPrevTex2;
+uniform sampler2D uPrevTex3;
+uniform float uPrevValid1;
+uniform float uPrevValid2;
+uniform float uPrevValid3;
 uniform float uTimeSec;
 uniform vec2 uTexelSize;
 uniform float uBypass;
@@ -344,6 +474,11 @@ uniform int uEffectCode;
 uniform float uEffectIntensity;
 uniform float uDelaySpeed;
 uniform float uDelayRotateRad;
+
+uniform float uGhostEnv;
+uniform float uGhostAmount;
+uniform float uGhostSpeed;
+uniform float uGhostRotateRad;
 
 uniform int uMaskCode;
 uniform float uMaskScale;
@@ -369,6 +504,14 @@ vec3 shiftHue(vec3 col, float angle) {
     const vec3 k = vec3(0.57735, 0.57735, 0.57735);
     float cosAngle = cos(angle);
     return col * cosAngle + cross(k, col) * sin(angle) + k * dot(k, col) * (1.0 - cosAngle);
+}
+
+vec2 rotateEchoUv(vec2 uv, float angleRad, vec2 shift) {
+    vec2 c = uv - 0.5;
+    float ca = cos(angleRad);
+    float sa = sin(angleRad);
+    vec2 rot = vec2(c.x * ca - c.y * sa, c.x * sa + c.y * ca) + 0.5;
+    return clamp(rot + shift, 0.001, 0.999);
 }
 
 void main() {
@@ -409,9 +552,9 @@ void main() {
         sampleUv.x += uTransProg * 0.05 * sin(uv.y * 120.0 + uTimeSec * 30.0);
     } else if (uTransCode == 7) { // Pulse Fade
         sampleUv = (sampleUv - 0.5) * (1.0 - uTransProg * 0.22) + 0.5;
-    } else if (uTransCode == 8) { // Stretch Left (directional whip left)
-        float stretch = uTransProg * 0.42;
-        sampleUv.x = clamp((sampleUv.x + stretch * 0.65) / (1.0 + stretch * 0.35), 0.001, 0.999);
+    } else if (uTransCode == 8) { // Stretch Left (smooth directional whip left)
+        float stretch = uTransProg * 0.28;
+        sampleUv.x = clamp((sampleUv.x + stretch * 0.45) / (1.0 + stretch * 0.25), 0.001, 0.999);
     }
 
     // 3. VFX Coordinate transforms (Matrix Panels=1, Photo Strip=6, Tracking Glitch=12)
@@ -430,7 +573,7 @@ void main() {
     vec4 baseSample = texture2D(uTexSampler, clamp(sampleUv, 0.001, 0.999));
     vec3 color = baseSample.rgb;
 
-    // 4. Blur Effect (code=3) or Dreamland (code=5) or Motion Blur
+    // 4. Blur Effect (code=3) or Motion Blur
     if (uEffectCode == 3 && fxI > 0.02) {
         vec2 d = uTexelSize * (1.5 + fxI * 7.5);
         vec3 acc = color;
@@ -517,26 +660,51 @@ void main() {
         float rC = texture2D(uTexSampler, clamp(sampleUv + vec2(0.015 * fxI, 0.0), 0.001, 0.999)).r;
         float bC = texture2D(uTexSampler, clamp(sampleUv - vec2(0.015 * fxI, 0.0), 0.001, 0.999)).b;
         color = vec3(rC, color.g, bC);
-    } else if (uEffectCode == 13 && fxI > 0.01) { // Delay Glitch (CapCut Ghost / Trailing / Echo)
-        float spd = 1.0 + uDelaySpeed * 14.0;
-        float osc = sin(uTimeSec * spd);
-        vec2 c = sampleUv - 0.5;
-        float ang = uDelayRotateRad * (0.35 + 0.65 * osc) * fxI;
-        float ca = cos(ang);
-        float sa = sin(ang);
-        vec2 rotUv = vec2(c.x * ca - c.y * sa, c.x * sa + c.y * ca) * (1.0 - 0.03 * fxI) + 0.5;
-        vec2 trailUv = clamp(rotUv + vec2(0.018 * osc * fxI, 0.0), 0.001, 0.999);
-        vec2 echoUv = clamp(sampleUv - vec2(0.024 * fxI, 0.006 * osc * fxI), 0.001, 0.999);
-        vec3 echoSpatial = vec3(
-            texture2D(uTexSampler, clamp(trailUv + vec2(0.012 * fxI, 0.0), 0.001, 0.999)).r,
-            texture2D(uTexSampler, trailUv).g,
-            texture2D(uTexSampler, clamp(echoUv - vec2(0.012 * fxI, 0.0), 0.001, 0.999)).b
-        );
-        vec3 histEcho = (uHasHistory > 0.5)
-            ? texture2D(uHistorySampler, clamp(mix(sampleUv, rotUv, 0.55), 0.001, 0.999)).rgb
-            : echoSpatial;
-        vec3 ghostTrail = mix(echoSpatial, histEcho, 0.62 * uHasHistory);
-        color = mix(color, max(color, ghostTrail) * 0.52 + ghostTrail * 0.54, fxI * 0.72);
+    } else if (uEffectCode == 13 && fxI > 0.01 && uGhostEnv <= 0.005) { // Legacy Delay Glitch (clean echo, no purple smear)
+        float spdNorm = clamp(uDelaySpeed, 0.0, 1.0);
+        float trailStep = (0.006 + spdNorm * 0.012) * fxI;
+        vec2 uv1 = rotateEchoUv(sampleUv, uDelayRotateRad * 0.35 * fxI, vec2(-trailStep, 0.0));
+        vec2 uv2 = rotateEchoUv(sampleUv, uDelayRotateRad * 0.70 * fxI, vec2(-trailStep * 2.0, 0.0));
+        vec2 uv3 = rotateEchoUv(sampleUv, uDelayRotateRad * 1.05 * fxI, vec2(-trailStep * 3.0, 0.0));
+        vec3 f1 = (uPrevValid1 > 0.5) ? texture2D(uPrevTex1, uv1).rgb : texture2D(uTexSampler, uv1).rgb;
+        vec3 f2 = (uPrevValid2 > 0.5) ? texture2D(uPrevTex2, uv2).rgb : texture2D(uTexSampler, uv2).rgb;
+        vec3 f3 = (uPrevValid3 > 0.5) ? texture2D(uPrevTex3, uv3).rgb : texture2D(uTexSampler, uv3).rgb;
+        float w1 = 0.60 * fxI;
+        float w2 = 0.30 * fxI;
+        float w3 = 0.15 * fxI;
+        color = (color + f1 * w1 + f2 * w2 + f3 * w3) / (1.0 + w1 + w2 + w3);
+    }
+
+    // 6b. LUNA Cut Ghost Echo (strictly inside 0.8s window: current + 3 previous frames @ 100%, 60%, 30%, 15% + subtle motion blur)
+    if (uGhostEnv > 0.005) {
+        float amtNorm = clamp(uGhostAmount / 100.0, 0.0, 1.0);
+        float gScale = amtNorm * uGhostEnv;
+        float spdNorm = clamp(uGhostSpeed / 100.0, 0.0, 1.0);
+        float trailStep = (0.006 + spdNorm * 0.014) * uGhostEnv;
+        float rotStep = uGhostRotateRad * uGhostEnv;
+
+        vec2 uv1 = rotateEchoUv(sampleUv, rotStep * 0.35, vec2(-trailStep, 0.0));
+        vec2 uv2 = rotateEchoUv(sampleUv, rotStep * 0.70, vec2(-trailStep * 2.0, 0.0));
+        vec2 uv3 = rotateEchoUv(sampleUv, rotStep * 1.05, vec2(-trailStep * 3.0, 0.0));
+
+        vec3 f1 = (uPrevValid1 > 0.5) ? texture2D(uPrevTex1, uv1).rgb : texture2D(uTexSampler, uv1).rgb;
+        vec3 f2 = (uPrevValid2 > 0.5) ? texture2D(uPrevTex2, uv2).rgb : texture2D(uTexSampler, uv2).rgb;
+        vec3 f3 = (uPrevValid3 > 0.5) ? texture2D(uPrevTex3, uv3).rgb : texture2D(uTexSampler, uv3).rgb;
+
+        float w0 = 1.0;
+        float w1 = 0.60 * gScale;
+        float w2 = 0.30 * gScale;
+        float w3 = 0.15 * gScale;
+        vec3 echoComposite = (color * w0 + f1 * w1 + f2 * w2 + f3 * w3) / (w0 + w1 + w2 + w3);
+
+        // Subtle directional motion blur along horizontal echo axis
+        float blurTap = trailStep * 0.55 * gScale;
+        vec3 dirBlur = (
+            echoComposite +
+            texture2D(uTexSampler, clamp(sampleUv + vec2(blurTap, 0.0), 0.001, 0.999)).rgb +
+            texture2D(uTexSampler, clamp(sampleUv - vec2(blurTap, 0.0), 0.001, 0.999)).rgb
+        ) / 3.0;
+        color = mix(echoComposite, dirBlur, 0.32 * gScale);
     }
 
     // 7. Standard Color Adjustments
@@ -585,7 +753,7 @@ void main() {
         animAlpha = smoothstep(0.0, 0.35, uAnimProg);
     }
 
-    // 10. Transition overlays (DreamyFlash=1, PumpkinDrop=3, SparklePops=4, PulseFade=7)
+    // 10. Transition overlays (DreamyFlash=1, PumpkinDrop=3, SparklePops=4, PulseFade=7, StretchLeft=8)
     if (uTransCode == 1) { // Dreamy Flash
         color = mix(color, vec3(1.0, 0.96, 1.0), uTransProg * 0.92);
     } else if (uTransCode == 3) { // Pumpkin Drop
@@ -595,13 +763,14 @@ void main() {
         color += vec3(1.0, 0.95, 0.80) * sp * uTransProg * 1.4;
     } else if (uTransCode == 7) { // Pulse Fade
         color *= (1.0 - uTransProg * 0.85);
-    } else if (uTransCode == 8) { // Stretch Left directional motion smear
-        float blurW = uTransProg * 0.075;
-        vec3 sm = color;
-        sm += texture2D(uTexSampler, clamp(sampleUv + vec2(blurW * 0.5, 0.0), 0.001, 0.999)).rgb;
-        sm += texture2D(uTexSampler, clamp(sampleUv + vec2(blurW, 0.0), 0.001, 0.999)).rgb;
-        sm += texture2D(uTexSampler, clamp(sampleUv + vec2(blurW * 1.5, 0.0), 0.001, 0.999)).rgb;
-        color = mix(color, sm * 0.25, uTransProg * 0.85);
+    } else if (uTransCode == 8) { // Stretch Left subtle directional motion blur (smooth opacity fade, no smear)
+        float blurW = uTransProg * 0.028;
+        vec3 sm = (
+            color +
+            texture2D(uTexSampler, clamp(sampleUv + vec2(blurW * 0.5, 0.0), 0.001, 0.999)).rgb +
+            texture2D(uTexSampler, clamp(sampleUv + vec2(blurW, 0.0), 0.001, 0.999)).rgb
+        ) / 3.0;
+        color = mix(color, sm, uTransProg * 0.48);
     }
 
     // 10b. Crisp 0.05s white flash for back-to-back short reversed clips

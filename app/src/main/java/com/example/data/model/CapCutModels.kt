@@ -511,6 +511,12 @@ data class TransformSettings(
     val zoomPercent: Float = 100f, // 100f .. 360f (300f slider + Fill Canvas support)
     val rotateDeg: Float = 0f,     // 0f .. 360f
     val mirrorHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val pivotX: Float = 0f,       // -0.5f .. 0.5f
+    val pivotY: Float = 0f,       // -0.5f .. 0.5f
+    val scaleXLinked: Boolean = true,
+    val scaleXPercent: Float = 100f,
+    val scaleYPercent: Float = 100f,
 )
 
 fun fillCanvasZoomPercent(
@@ -695,14 +701,45 @@ enum class CapCutEffectType(
 @Serializable
 data class VideoEffectLayer(
     val id: String = UUID.randomUUID().toString(),
-    val type: CapCutEffectType,
+    val type: CapCutEffectType = CapCutEffectType.NONE,
     val intensity: Float = 0.75f,
     val startMs: Long = 0L,
     val endMs: Long = 8_000L,
     val applyToAllVideos: Boolean = false,
     val speed: Float = 100f,
     val rotateDeg: Float = 15f,
-)
+    val name: String = type.label,
+    val shaderKey: String = "",
+    val sourceBadge: EffectSourceBadge = EffectSourceBadge.CUT,
+    val category: EffectsBrowserCategory = EffectsBrowserCategory.STYLIZE,
+    val isEnabled: Boolean = true,
+    val param1: Float = 0.5f,
+    val param2: Float = 0.5f,
+    val param3: Float = 0.5f,
+    val param4: Float = 0.5f,
+    val targetClipId: String? = null,
+) {
+    fun effectiveDisplayName(): String =
+        if (name.isNotBlank() && name != "None") name else type.label
+
+    fun resolvedShaderKey(): String = when {
+        shaderKey.isNotBlank() -> shaderKey
+        type == CapCutEffectType.DELAY_GLITCH -> "delay_glitch"
+        type == CapCutEffectType.BLUR -> "blur"
+        type == CapCutEffectType.MATRIX_PANELS -> "matrix_panels"
+        type == CapCutEffectType.ANALOG_SNOW -> "analog_snow"
+        type == CapCutEffectType.FLASH_COPIES -> "flash_copies"
+        type == CapCutEffectType.DREAMLAND -> "dreamland"
+        type == CapCutEffectType.PHOTO_STRIP -> "photo_strip"
+        type == CapCutEffectType.LASER_GRID -> "laser_grid"
+        type == CapCutEffectType.NEON_RAY -> "neon_ray"
+        type == CapCutEffectType.RETRO_RAYS -> "retro_rays"
+        type == CapCutEffectType.LED_MATRIX -> "led_matrix"
+        type == CapCutEffectType.GOLDEN_RAY -> "golden_ray"
+        type == CapCutEffectType.TRACKING_GLITCH -> "tracking_glitch"
+        else -> ""
+    }
+}
 
 @Serializable
 enum class HslColorBand(val label: String, val colorArgb: Long, val hueCenterDeg: Float) {
@@ -942,6 +979,8 @@ data class TextTrackItem(
     val opacity: Float = 1.0f,
     val colorArgb: Long = 0xFFFFFFFFL,
     val bold: Boolean = true,
+    val fontName: String = "Space Grotesk",
+    val fontSizeSp: Float = 20f,
     val keyframes: List<TextKeyframeNode> = emptyList(),
 )
 
@@ -964,8 +1003,22 @@ data class SmoothReverseConfig(
 
 @Serializable
 enum class TimesliceMode(val label: String, val badgeLabel: String) {
-    CAPCUT("CapCut Mode", "CAPCUT TS"),
-    NODE("Node Mode", "TIME SLICE"),
+    CAPCUT("LUNA Cut Mode", "GHOST TS"),
+    NODE("LUNA Node Mode", "TIME SLICE"),
+}
+
+@Serializable
+enum class PreviewQuality(
+    val label: String,
+    val targetHeight: Int,
+    val targetFps: Int,
+) {
+    AUTO("Auto", 540, 30),
+    LOW("Low", 360, 24),
+    HIGH("High", 720, 30);
+
+    fun effectiveProxySpec(autoDroppedToLow: Boolean): Pair<Int, Int> =
+        if (this == AUTO && autoDroppedToLow) 360 to 24 else targetHeight to targetFps
 }
 
 @Serializable
@@ -980,14 +1033,15 @@ data class TimesliceSettings(
     val frameOffset: Int = 25,                 // 0 .. 100 starting offset in frames
     val sliceFeather: Float = 0.50f,           // 0.00 .. 1.00 soft blend edge
     val animate: Boolean = false,              // OFF = static slices, ON = Frame Offset increases over time
-    // CapCut Mode ("Easy / Ghost") parameters
-    val capcutAmount: Float = 100f,            // 0 .. 100
-    val capcutSpeed: Float = 100f,             // 0 .. 100
-    val capcutRotateDeg: Float = 15f,          // 0 .. 360
-    val capcutStretchDurationSec: Float = 0.4f,// 0.3 .. 0.5
+    // LUNA Cut Mode ("Easy / Ghost") parameters — strictly clamped & locked defaults
+    val capcutAmount: Float = 35f,             // 0 .. 100 (default 35)
+    val capcutSpeed: Float = 60f,              // 0 .. 100 (default 60)
+    val capcutRotateDeg: Float = 15f,          // -20 .. +20 (default 15)
+    val capcutStretchDurationSec: Float = 0.40f,// 0.30 .. 0.50 (default 0.40)
     val capcutApplyToAllVideos: Boolean = true,// All Videos (V1+V2)
     val capcutEffectLayerId: String? = null,
     val capcutTransitionAfterClipId: String? = null,
+    val capcutAutoSplitPartnerId: String? = null,
 ) {
     fun isNodeModeActive(): Boolean = enabled && mode == TimesliceMode.NODE
     fun isCapCutModeActive(): Boolean = enabled && mode == TimesliceMode.CAPCUT
@@ -997,6 +1051,10 @@ data class TimesliceSettings(
     fun clampedFrameInterval(): Int = frameInterval.coerceIn(0, 10)
     fun clampedFrameOffset(): Int = frameOffset.coerceIn(0, 100)
     fun clampedFeather(): Float = sliceFeather.coerceIn(0f, 1f)
+    fun clampedCapCutAmount(): Float = capcutAmount.coerceIn(0f, 100f)
+    fun clampedCapCutSpeed(): Float = capcutSpeed.coerceIn(0f, 100f)
+    fun clampedCapCutRotateDeg(): Float = capcutRotateDeg.coerceIn(-20f, 20f)
+    fun clampedCapCutStretchSec(): Float = capcutStretchDurationSec.coerceIn(0.3f, 0.5f)
 
     fun effectiveOffsetFrames(elapsedMs: Long, fps: Float = 30f): Float {
         val base = clampedFrameOffset().toFloat()
@@ -1007,7 +1065,7 @@ data class TimesliceSettings(
     }
 
     /**
-     * Node Video Time Slice sampler:
+     * LUNA Node Time Slice sampler:
      * For output frame at baseTimeMs (T), for slice i (0..Count-1),
      * samples T + (i * Frame Interval + effectiveOffsetFrames) * frameDurationMs.
      * Wraps modulo clip span if past clipEndMs so all N slices stay distinct even on short clips.
@@ -1089,6 +1147,11 @@ data class VideoClipSegment(
     val stabilize: StabilizeMode = StabilizeMode.OFF,
     val animation: AnimationSettings = AnimationSettings(),
     val keyframes: List<KeyframeNode> = emptyList(),
+    val clippingMaskClipId: String? = null,
+    val linkedTargetId: String? = null,
+    val removeBackground: Boolean = false,
+    val depthAmount: Float = 0f,
+    val motionTrackEnabled: Boolean = false,
 ) {
     fun baseDurationMs(): Long = if (isFrozen) {
         freezeDurationMs.coerceAtLeast(500L)
@@ -1137,6 +1200,18 @@ data class TimelineSnapshot(
     val canvasBackgroundArgb: Long = 0xFF05060AL,
     val videoTrackCount: Int = 3,
     val trackConfigs: List<TimelineTrackConfig> = defaultTimelineTracks(3),
+    val editorLayoutMode: EditorLayoutMode = EditorLayoutMode.LUNA_CUT,
+    val bones: List<RigBone> = emptyList(),
+    val magneticSnapping: Boolean = true,
+    val customCanvasWidth: Int = 1080,
+    val customCanvasHeight: Int = 1920,
+    val fitPresetToClip: Boolean = true,
+    val presetFavoriteIds: List<String> = emptyList(),
+    val presetRecentIds: List<String> = emptyList(),
+    val effectFavoriteIds: List<String> = emptyList(),
+    val effectRecentIds: List<String> = emptyList(),
+    val myEffectIds: List<String> = emptyList(),
+    val presetFolderMap: Map<String, String> = emptyMap(),
 ) {
     fun effectiveVideoTrackCount(): Int = maxOf(
         videoTrackCount.coerceIn(1, 8),
@@ -1185,11 +1260,14 @@ data class PersistedProjectState(
     val title: String,
     val aspectPreset: AspectPreset = AspectPreset.RATIO_9_16,
     val resolutionLabel: String = "1080p",
-    val fps: Int = 30,
+    val fps: Int = 60,
     val canvasFitMode: CanvasFitMode = CanvasFitMode.FIT,
     val playheadMs: Long = 0L,
     val timelineZoom: Float = 1.0f,
+    val customWidth: Int = 1080,
+    val customHeight: Int = 1920,
     val thumbnailPath: String? = null,
+    val previewQuality: PreviewQuality = PreviewQuality.AUTO,
     val snapshot: TimelineSnapshot,
 )
 

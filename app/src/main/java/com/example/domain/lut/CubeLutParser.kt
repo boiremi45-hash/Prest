@@ -185,7 +185,7 @@ object CubeLutParser {
     }
 
     /**
-     * Synthesizes a smooth 17x17x17 3D LUT for After Effects Curves / Levels / Split-Tone CC presets.
+     * Synthesizes a smooth 17x17x17 3D LUT for Curves / Levels / Split-Tone CC presets.
      */
     fun buildToneCurveCube(
         shadowCrush: Float = 0f,

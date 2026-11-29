@@ -198,6 +198,8 @@ fun CapCutTimelineArea(
     onSelectEffect: (String?) -> Unit,
     onSelectText: (String?) -> Unit,
     onSelectAudio: (String?) -> Unit,
+    editorLayoutMode: com.example.data.model.EditorLayoutMode = com.example.data.model.EditorLayoutMode.LUNA_CUT,
+    magneticSnapping: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -632,6 +634,7 @@ fun CapCutTimelineArea(
                                             val latestTrackLocked by rememberUpdatedState(cfg.isLocked)
                                             val latestLaneHeightPx by rememberUpdatedState(laneHeightPx)
 
+                                            val isNodeMode = editorLayoutMode == com.example.data.model.EditorLayoutMode.LUNA_NODE
                                             Box(
                                                 modifier = Modifier
                                                     .offset { IntOffset(startPx.roundToInt(), 2) }
@@ -639,12 +642,13 @@ fun CapCutTimelineArea(
                                                     .height((laneHeightDp - 4.dp).coerceAtLeast(28.dp))
                                                     .zIndex(if (isDraggingBody) 3f else if (isSel) 2f else 1f)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(ObsidianSurfaceHigh)
+                                                    .background(if (isNodeMode) Color(0xFF0E3F34) else ObsidianSurfaceHigh)
                                                     .border(
-                                                        width = if (isDraggingBody || isSel) 2.5.dp else 1.dp,
+                                                        width = if (isDraggingBody || isSel) 2.5.dp else 1.2.dp,
                                                         color = when {
                                                             isDraggingBody -> CyberCyan
-                                                            isSel -> Color.White
+                                                            isSel -> if (isNodeMode) LunaMint else Color.White
+                                                            isNodeMode -> LunaMint.copy(alpha = 0.72f)
                                                             else -> OutlineSubtle
                                                         },
                                                         shape = RoundedCornerShape(8.dp),

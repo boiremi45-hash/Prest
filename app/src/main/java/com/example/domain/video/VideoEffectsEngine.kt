@@ -9,9 +9,13 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.SpannableString
 import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.AbsoluteSizeSpan
 import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.MetricAffectingSpan
 import android.text.style.StyleSpan
+import androidx.core.content.res.ResourcesCompat
 import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.audio.AudioProcessor
@@ -29,11 +33,14 @@ import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TimestampWrapper
 import androidx.media3.transformer.Effects
 import com.example.data.model.AdjustSettings
+import com.example.data.model.AspectPreset
+import com.example.data.model.CanvasFitMode
 import com.example.data.model.ClipTimelineSpan
 import com.example.data.model.FfxPreset
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.MotionBlurSettings
 import com.example.data.model.OverlayTrackItem
+import com.example.data.model.RigBone
 import com.example.data.model.StabilizeMode
 import com.example.data.model.TextKeyframeEvaluator
 import com.example.data.model.TextTrackItem
@@ -43,6 +50,7 @@ import com.example.data.model.VideoEffectLayer
 import com.example.data.model.VolumeKeyframeEvaluator
 import com.example.data.model.VolumeKeyframeNode
 import com.example.domain.lut.CubeLutParser
+import com.example.ui.theme.lunaFontResIdFor
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.roundToInt
@@ -114,6 +122,62 @@ object VideoEffectsEngine {
         }
     }
 
+    data class BoneTransformDelta(
+        val offsetX: Float = 0f,
+        val offsetY: Float = 0f,
+        val rotationDeg: Float = 0f,
+    )
+
+    fun computeBoneTransformForItem(itemId: String, bones: List<RigBone>): BoneTransformDelta {
+        val attached = bones.firstOrNull { it.attachedItemId == itemId } ?: return BoneTransformDelta()
+        var rotSum = attached.spinDeg
+        var dx = (attached.jointX - 0.5f) * 0.45f
+        var dy = (0.5f - attached.jointY) * 0.45f
+        var cursorParent = attached.parentId
+        var guard = 0
+        while (!cursorParent.isNullOrBlank() && guard < 12) {
+            val parent = bones.firstOrNull { it.id == cursorParent } ?: break
+            rotSum += parent.spinDeg * 0.65f
+            dx += (parent.jointX - 0.5f) * 0.25f
+            dy += (0.5f - parent.jointY) * 0.25f
+            cursorParent = parent.parentId
+            guard++
+        }
+        return BoneTransformDelta(offsetX = dx, offsetY = dy, rotationDeg = rotSum)
+    }
+
+    fun buildCapCutGhostWindows(
+        allClips: List<VideoClipSegment>,
+        trackIndex: Int,
+        forPreview: Boolean,
+    ): List<CapCutGhostWindow> {
+        val trackSpans = com.example.data.model.computeTrackSpans(allClips, trackIndex)
+        val out = mutableListOf<CapCutGhostWindow>()
+        allClips.forEach { c ->
+            val ts = c.timeslice
+            if (!ts.isCapCutModeActive()) return@forEach
+            if (forPreview && !ts.previewEnabled) return@forEach
+            if (c.trackIndex != trackIndex && !ts.capcutApplyToAllVideos) return@forEach
+            val ownerSpans = if (c.trackIndex == trackIndex) {
+                trackSpans
+            } else {
+                com.example.data.model.computeTrackSpans(allClips, c.trackIndex)
+            }
+            val span = ownerSpans.firstOrNull { it.clip.id == c.id } ?: return@forEach
+            val halfMs = (ts.clampedCapCutStretchSec() * 1000f).roundToLong().coerceIn(300L, 500L)
+            out.add(
+                CapCutGhostWindow(
+                    cutMs = span.endMs,
+                    halfWindowMs = halfMs,
+                    amount = ts.clampedCapCutAmount(),
+                    speed = ts.clampedCapCutSpeed(),
+                    rotateDeg = ts.clampedCapCutRotateDeg(),
+                )
+            )
+        }
+        return out
+    }
+
     fun buildPreviewEffects(
         context: Context,
         activeClip: VideoClipSegment,
@@ -127,8 +191,18 @@ object VideoEffectsEngine {
         filterIntensity: Float,
         shaderParamsProvider: () -> LunaShaderParams,
         bypass: Boolean,
+        bones: List<RigBone> = emptyList(),
+        targetHeight: Int = 540,
+        targetFps: Int = 30,
     ): List<Effect> {
-        if (bypass) return emptyList()
+        val safeProxyH = ((targetHeight.coerceIn(240, 1080)) / 2) * 2
+        val safeProxyFps = targetFps.coerceIn(12, 30)
+        if (bypass) {
+            return listOf(
+                FrameDropEffect.createDefaultFrameDropEffect(safeProxyFps.toFloat()),
+                Presentation.createForHeight(safeProxyH),
+            )
+        }
         return buildPipelineEffects(
             context = context,
             activeClip = activeClip,
@@ -141,8 +215,10 @@ object VideoEffectsEngine {
             shaderParamsProvider = shaderParamsProvider,
             includeClipTransformInGl = false,
             includeOverlaysAndTexts = false,
-            targetHeight = null,
-            targetFps = null,
+            targetHeight = safeProxyH,
+            targetFps = safeProxyFps,
+            applyProxyDownscaleFirst = true,
+            bones = bones,
         )
     }
 
@@ -159,6 +235,10 @@ object VideoEffectsEngine {
         filterPreset: FfxPreset,
         filterIntensity: Float,
         config: ExportConfig,
+        bones: List<RigBone> = emptyList(),
+        includeClipTransformInGl: Boolean = true,
+        includeOverlaysAndTexts: Boolean = true,
+        overrideTargetHeight: Int? = null,
     ): Effects {
         val spans = com.example.data.model.computeTrackSpans(allClips, clip.trackIndex)
         val transitionWindows = buildTransitionWindows(spans, transitions)
@@ -180,15 +260,31 @@ object VideoEffectsEngine {
                 null
             }
         }
-        val localOverlays = overlays.mapNotNull { ov ->
-            val s = (ov.startMs - clipStartInTimelineMs).coerceAtLeast(0L)
-            val e = (ov.endMs - clipStartInTimelineMs).coerceAtMost(clipDuration)
-            if (e > s) ov.copy(startMs = s, endMs = e) else null
-        }
-        val localTexts = texts.mapNotNull { tx ->
-            val s = (tx.startMs - clipStartInTimelineMs).coerceAtLeast(0L)
-            val e = (tx.endMs - clipStartInTimelineMs).coerceAtMost(clipDuration)
-            if (e > s) tx.copy(startMs = s, endMs = e) else null
+        val localOverlays = if (includeOverlaysAndTexts) {
+            overlays.mapNotNull { ov ->
+                val s = (ov.startMs - clipStartInTimelineMs).coerceAtLeast(0L)
+                val e = (ov.endMs - clipStartInTimelineMs).coerceAtMost(clipDuration)
+                if (e > s) ov.copy(startMs = s, endMs = e) else null
+            }
+        } else emptyList()
+        val localTexts = if (includeOverlaysAndTexts) {
+            texts.mapNotNull { tx ->
+                val s = (tx.startMs - clipStartInTimelineMs).coerceAtLeast(0L)
+                val e = (tx.endMs - clipStartInTimelineMs).coerceAtMost(clipDuration)
+                if (e > s) tx.copy(startMs = s, endMs = e) else null
+            }
+        } else emptyList()
+
+        val ghostWindows = buildCapCutGhostWindows(
+            allClips = allClips,
+            trackIndex = clip.trackIndex,
+            forPreview = false,
+        )
+        val localGhostWindows = ghostWindows.mapNotNull { gw ->
+            val localCut = gw.cutMs - clipStartInTimelineMs
+            if (localCut in -gw.halfWindowMs..(clipDuration + gw.halfWindowMs)) {
+                gw.copy(cutMs = localCut)
+            } else null
         }
 
         val clipAdjust = clip.adjust
@@ -199,9 +295,12 @@ object VideoEffectsEngine {
             filterIntensity = filterIntensity,
             effectLayers = localEffects,
             transitionWindows = localTransitions,
+            capcutGhostWindows = localGhostWindows,
             bypass = false,
+            bones = bones,
         )
 
+        val resolvedHeight = overrideTargetHeight ?: config.resolution.targetHeight
         val videoEffects = buildPipelineEffects(
             context = context,
             activeClip = clip,
@@ -212,14 +311,19 @@ object VideoEffectsEngine {
             filterPreset = filterPreset,
             filterIntensity = filterIntensity,
             shaderParamsProvider = { frozenParams },
-            includeClipTransformInGl = true,
-            includeOverlaysAndTexts = true,
-            targetHeight = config.resolution.targetHeight,
-            targetFps = if (clip.speed.smoothSlowMo && clip.speed.smoothSlowMoBetterQuality) {
+            includeClipTransformInGl = includeClipTransformInGl,
+            includeOverlaysAndTexts = includeOverlaysAndTexts,
+            targetHeight = resolvedHeight,
+            targetFps = if (overrideTargetHeight != null) {
+                config.frameRate.coerceIn(15, 30)
+            } else if (clip.speed.smoothSlowMo && clip.speed.smoothSlowMoBetterQuality) {
                 maxOf(config.frameRate, 60)
             } else {
                 config.frameRate
             },
+            applyProxyDownscaleFirst = overrideTargetHeight != null,
+            bones = bones,
+            exportConfig = config,
         )
 
         val audioProcessors = mutableListOf<AudioProcessor>()
@@ -254,6 +358,8 @@ object VideoEffectsEngine {
         transitionWindows: List<TimedTransitionWindow>,
         bypass: Boolean,
         timelineOffsetMs: Long = 0L,
+        bones: List<RigBone> = emptyList(),
+        capcutGhostWindows: List<CapCutGhostWindow> = emptyList(),
     ): LunaShaderParams {
         val fi = filterIntensity.coerceIn(0f, 1f)
         val effectiveMotionBlur = if (
@@ -289,8 +395,13 @@ object VideoEffectsEngine {
             clipDurationMs = clip.timelineDurationMs(),
             animation = clip.animation,
             transitions = transitionWindows,
+            capcutGhostWindows = capcutGhostWindows,
             timelineOffsetMs = timelineOffsetMs,
             cutFlashPunchOnStart = clip.cutFlashPunchOnStart,
+            useChainPasses = true,
+            removeBackground = clip.removeBackground,
+            depthAmount = clip.depthAmount,
+            bones = bones,
         )
     }
 
@@ -322,10 +433,23 @@ object VideoEffectsEngine {
         includeOverlaysAndTexts: Boolean,
         targetHeight: Int?,
         targetFps: Int?,
+        applyProxyDownscaleFirst: Boolean = false,
+        bones: List<RigBone> = emptyList(),
+        exportConfig: ExportConfig? = null,
     ): List<Effect> {
         val pipeline = mutableListOf<Effect>()
 
-        // 1. Keyframed + Stabilized + Crop + Filter MatrixTransformation (evaluated smoothly with EasingGraph!)
+        // 0. For Proxy Preview: downscale & limit FPS BEFORE GL shaders so FFX ON never runs at 1080p/4K!
+        if (applyProxyDownscaleFirst) {
+            if (targetFps != null && targetFps > 0) {
+                pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.coerceIn(1, 60).toFloat()))
+            }
+            if (targetHeight != null && targetHeight > 0) {
+                pipeline.add(Presentation.createForHeight((targetHeight / 2) * 2))
+            }
+        }
+
+        // 1. Keyframed + Stabilized + Crop + Bones + Filter MatrixTransformation
         pipeline.add(
             MatrixTransformation { presentationTimeUs ->
                 val p = shaderParamsProvider()
@@ -352,6 +476,7 @@ object VideoEffectsEngine {
                         (0.5f + 0.5f * sin(tSec * 2.0 * PI * 1.25).toFloat())
                 } else 0f
                 val shake = (filterPreset.shakeIntensity * filterIntensity).toFloat()
+                val boneDelta = computeBoneTransformForItem(activeClip.id, p.bones.ifEmpty { bones })
 
                 val cutPunch = if (!p.bypass && p.cutFlashPunchOnStart && timeMs in 0L..55L) {
                     0.16f * (1f - timeMs / 55f).coerceIn(0f, 1f)
@@ -361,15 +486,22 @@ object VideoEffectsEngine {
                     val zoomScale = ((eval.zoomPercent / 100f).coerceIn(0.25f, 3.8f) + cutPunch) *
                         activeClip.crop.scaleCrop * stabilizeZoom
                     val mirrorX = if (activeClip.transform.mirrorHorizontal) -1f else 1f
-                    val totalRot = eval.rotateDeg + activeClip.crop.rotateDeg + filterPreset.rotationDegrees.toFloat()
-                    val finalScaleX = (zoomScale + fxZoom + shake * 0.10f) * mirrorX
-                    val finalScaleY = (zoomScale + fxZoom + shake * 0.10f)
+                    val flipY = if (activeClip.transform.flipVertical) -1f else 1f
+                    val sxExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleXPercent / 100f).coerceIn(0.2f, 4f)
+                    val syExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleYPercent / 100f).coerceIn(0.2f, 4f)
+                    val totalRot = eval.rotateDeg + activeClip.crop.rotateDeg + filterPreset.rotationDegrees.toFloat() + boneDelta.rotationDeg
+                    val finalScaleX = (zoomScale + fxZoom + shake * 0.10f) * sxExtra * mirrorX
+                    val finalScaleY = (zoomScale + fxZoom + shake * 0.10f) * syExtra * flipY
 
+                    val pvX = activeClip.transform.pivotX.coerceIn(-0.5f, 0.5f)
+                    val pvY = activeClip.transform.pivotY.coerceIn(-0.5f, 0.5f)
+                    matrix.postTranslate(-pvX, -pvY)
                     matrix.postScale(finalScaleX, finalScaleY)
                     matrix.postRotate(-totalRot)
+                    matrix.postTranslate(pvX, pvY)
 
-                    var tx = eval.posX.coerceIn(-1.5f, 1.5f)
-                    var ty = eval.posY.coerceIn(-1.5f, 1.5f)
+                    var tx = (eval.posX + boneDelta.offsetX).coerceIn(-1.5f, 1.5f)
+                    var ty = (eval.posY + boneDelta.offsetY).coerceIn(-1.5f, 1.5f)
                     if (shake > 0.02f) {
                         val amp = shake * 0.055f
                         tx += (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
@@ -409,8 +541,18 @@ object VideoEffectsEngine {
             pipeline.add(SingleColorLut.createFromCube(combinedCube))
         }
 
-        // 3. Real-time Custom GLSL Multi-Shader (Adjust + 12 CapCut Effects + Mask + Motion Blur + Animations + Transitions)
+        // 3. Base Real-time Custom GLSL Multi-Shader (Adjust + Mask + Motion Blur + Animations + Transitions + Delay Glitch)
         pipeline.add(LunaGlEffect(shaderParamsProvider))
+
+        // 3b. Ordered top-to-bottom Effect Chain passes (Effects run as a chain, top to bottom)
+        effectLayers
+            .filter { fx ->
+                val key = fx.resolvedShaderKey()
+                fx.isEnabled && key.isNotBlank() && key != "delay_glitch" && key != "time_slice"
+            }
+            .forEach { fx ->
+                pipeline.add(LunaChainGlEffect(layerId = fx.id, paramsProvider = shaderParamsProvider))
+            }
 
         // 4 & 5. Image/Video Overlays and Text Overlays (used in hardware MP4 Export; Preview renders them interactively in Compose above PlayerView)
         if (includeOverlaysAndTexts) {
@@ -439,8 +581,15 @@ object VideoEffectsEngine {
 
             texts.forEach { t ->
                 if (t.text.isNotBlank() && t.endMs > t.startMs) {
+                    val customTypeface = runCatching {
+                        ResourcesCompat.getFont(context, lunaFontResIdFor(t.fontName))
+                    }.getOrNull()
                     val spannable = SpannableString(" ${t.text.trim()} ").apply {
                         setSpan(ForegroundColorSpan(t.colorArgb.toInt()), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        setSpan(AbsoluteSizeSpan(t.fontSizeSp.roundToInt().coerceIn(10, 96), true), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        if (customTypeface != null) {
+                            setSpan(CustomTypefaceSpan(customTypeface), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
                         if (t.isCaption) {
                             setSpan(BackgroundColorSpan(0xBB0A0C14.toInt()), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         }
@@ -496,15 +645,42 @@ object VideoEffectsEngine {
             }
         }
 
-        // 6. Export Frame Rate & Output Resolution
-        if (targetFps != null && targetFps > 0) {
-            pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.toFloat()))
-        }
-        if (targetHeight != null && targetHeight > 0) {
-            pipeline.add(Presentation.createForHeight(targetHeight))
+        // 6. Export Frame Rate & Output Resolution (supports Custom WxH & Stretch)
+        if (!applyProxyDownscaleFirst) {
+            if (targetFps != null && targetFps > 0) {
+                pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.coerceIn(1, 120).toFloat()))
+            }
+            val customW = exportConfig?.customWidth ?: 0
+            val customH = exportConfig?.customHeight ?: 0
+            if (exportConfig?.aspectPreset == AspectPreset.CUSTOM && customW >= 240 && customH >= 240) {
+                val layout = if (exportConfig.canvasFitMode == CanvasFitMode.STRETCH) {
+                    Presentation.LAYOUT_STRETCH_TO_FIT
+                } else {
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                }
+                pipeline.add(Presentation.createForWidthAndHeight((customW / 2) * 2, (customH / 2) * 2, layout))
+            } else if (targetHeight != null && targetHeight > 0) {
+                if (exportConfig?.canvasFitMode == CanvasFitMode.STRETCH) {
+                    val ratio = exportConfig.aspectPreset.ratio.coerceIn(0.3f, 3f)
+                    val outW = (((targetHeight * ratio).roundToInt().coerceIn(240, 3840)) / 2) * 2
+                    pipeline.add(Presentation.createForWidthAndHeight(outW, (targetHeight / 2) * 2, Presentation.LAYOUT_STRETCH_TO_FIT))
+                } else {
+                    pipeline.add(Presentation.createForHeight(targetHeight))
+                }
+            }
         }
 
         return pipeline
+    }
+
+    private class CustomTypefaceSpan(private val typeface: Typeface) : MetricAffectingSpan() {
+        override fun updateDrawState(ds: TextPaint) {
+            ds.typeface = Typeface.create(typeface, ds.typeface?.style ?: Typeface.NORMAL)
+        }
+
+        override fun updateMeasureState(paint: TextPaint) {
+            paint.typeface = Typeface.create(typeface, paint.typeface?.style ?: Typeface.NORMAL)
+        }
     }
 
     fun decodeOverlayBitmap(context: Context, item: OverlayTrackItem, timeMs: Long = 0L): Bitmap? {

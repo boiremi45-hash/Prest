@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -72,6 +73,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -80,6 +82,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -105,15 +108,18 @@ import com.example.data.model.AspectPreset
 import com.example.data.model.AudioTrackItem
 import com.example.data.model.CanvasFitMode
 import com.example.data.model.CapCutEffectType
+import com.example.data.model.CatalogEffectSpec
 import com.example.data.model.ClipTimelineSpan
 import com.example.data.model.CropSettings
 import com.example.data.model.EasingGraph
+import com.example.data.model.EditorLayoutMode
 import com.example.data.model.ExportRecord
 import com.example.data.model.FfxPreset
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.MaskSettings
 import com.example.data.model.MotionBlurSettings
 import com.example.data.model.OverlayTrackItem
+import com.example.data.model.RigBone
 import com.example.data.model.SmoothReverseConfig
 import com.example.data.model.SpeedMode
 import com.example.data.model.SpeedSettings
@@ -139,12 +145,14 @@ import com.example.domain.video.UiState
 import com.example.domain.video.VideoEffectsEngine
 import com.example.domain.video.VideoMetadata
 import com.example.ui.theme.CyberCyan
+import com.example.ui.theme.LunaMint
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.lunaFontFamilyFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -306,10 +314,48 @@ fun StudioScreen(
     onResetExportState: () -> Unit,
     onSaveCopyAs: (ExportRecord) -> Unit,
     onShowToast: (String) -> Unit = {},
+    customCanvasWidth: Int = 1080,
+    customCanvasHeight: Int = 1920,
+    layoutGlitchNonce: Int = 0,
+    selectedBoneId: String? = null,
+    isDrawingBoneMode: Boolean = false,
+    previewCatalogEffect: CatalogEffectSpec? = null,
+    onSwitchEditorLayout: (EditorLayoutMode, Float) -> Unit = { _, _ -> },
+    onToggleDrawBonesMode: () -> Unit = {},
+    onAddBoneAtPreview: (Float, Float) -> Unit = { _, _ -> },
+    onCreateRootBone: () -> Unit = {},
+    onCreateChildBone: () -> Unit = {},
+    onSelectBone: (String?) -> Unit = {},
+    onUpdateBone: (RigBone, Boolean) -> Unit = { _, _ -> },
+    onDeleteBone: (String) -> Unit = {},
+    onAttachBoneToSelected: (String, String?) -> Unit = { _, _ -> },
+    onPreviewCatalogEffect: (CatalogEffectSpec?) -> Unit = {},
+    onAddEffectFromCatalog: (CatalogEffectSpec) -> Unit = {},
+    onApplyOrUpdateCutCatalogEffect: (CatalogEffectSpec) -> Unit = {},
+    onToggleEffectEnabled: (String) -> Unit = {},
+    onMoveEffectOrder: (String, Int) -> Unit = { _, _ -> },
+    onUpdateEffectParams: (String, Float, Float, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
+    onResetEffectParams: (String) -> Unit = {},
+    onToggleEffectFavorite: (String) -> Unit = {},
+    onSetFitPresetToClip: (Boolean) -> Unit = {},
+    onApplyPresetWithFit: (FfxPreset) -> Unit = {},
+    onTogglePresetFavorite: (FfxPreset) -> Unit = {},
+    onSetPresetFolder: (FfxPreset, String) -> Unit = { _, _ -> },
+    onImportMultiplePresets: () -> Unit = {},
+    onApplyCompositionSettings: (AspectPreset, Int, Int, String, Int, Long) -> Unit = { _, _, _, _, _, _ -> },
+    onFlipSelectedHorizontal: () -> Unit = {},
+    onFlipSelectedVertical: () -> Unit = {},
+    onApplyCanvasFitToSelected: (CanvasFitMode) -> Unit = {},
+    onToggleClippingMaskSelected: () -> Unit = {},
+    onToggleMagneticSnapping: () -> Unit = {},
+    onPreRenderPreview: () -> Unit = {},
+    onShareProjectZip: () -> Unit = {},
+    onUpdateSelectedClipProProps: (Boolean, (VideoClipSegment) -> VideoClipSegment) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
     val presetsList = (presetsState as? UiState.Success)?.data.orEmpty()
 
     val videoTrackCount = snapshot.effectiveVideoTrackCount()
@@ -406,6 +452,10 @@ fun StudioScreen(
     var activeSheet by remember { mutableStateOf(ActiveEditorSheet.NONE) }
     var editingTransitionAfterId by remember { mutableStateOf<String?>(null) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var showLayoutSwitcher by remember { mutableStateOf(false) }
+    var showThreeDotMenu by remember { mutableStateOf(false) }
+    var showCompositionSettings by remember { mutableStateOf(false) }
+    var selectedNodeKey by remember { mutableStateOf("video") }
     var isPlaying by remember { mutableStateOf(false) }
 
     val latestPlayheadMs by rememberUpdatedState(playheadMs)
@@ -418,11 +468,16 @@ fun StudioScreen(
         selectedEffectId != null ||
         selectedTextId != null ||
         selectedAudioId != null
-    BackHandler(enabled = activeSheet != ActiveEditorSheet.NONE || hasAnySelection) {
-        if (activeSheet != ActiveEditorSheet.NONE) {
-            activeSheet = ActiveEditorSheet.NONE
-        } else {
-            onClearAllSelections()
+    BackHandler(enabled = showLayoutSwitcher || showThreeDotMenu || showCompositionSettings || activeSheet != ActiveEditorSheet.NONE || hasAnySelection) {
+        when {
+            showCompositionSettings -> showCompositionSettings = false
+            showThreeDotMenu -> showThreeDotMenu = false
+            showLayoutSwitcher -> showLayoutSwitcher = false
+            activeSheet != ActiveEditorSheet.NONE -> {
+                onPreviewCatalogEffect(null)
+                activeSheet = ActiveEditorSheet.NONE
+            }
+            else -> onClearAllSelections()
         }
     }
 
@@ -449,9 +504,12 @@ fun StudioScreen(
         snapshot.clips.filter { it.timeslice.isCapCutModeActive() && !it.timeslice.previewEnabled }
             .mapNotNull { it.timeslice.capcutTransitionAfterClipId }.toSet()
     }
-    val previewEffectLayers = remember(snapshot.effectLayers, hiddenCapCutEffectIds) {
-        if (hiddenCapCutEffectIds.isEmpty()) snapshot.effectLayers
+    val previewEffectLayers = remember(snapshot.effectLayers, hiddenCapCutEffectIds, previewCatalogEffect) {
+        val base = if (hiddenCapCutEffectIds.isEmpty()) snapshot.effectLayers
         else snapshot.effectLayers.filterNot { it.id in hiddenCapCutEffectIds }
+        if (previewCatalogEffect != null && previewCatalogEffect.shaderKey != "time_slice") {
+            base + previewCatalogEffect.createLayer(0L, totalDurationMs.coerceAtLeast(1_000L), true)
+        } else base
     }
     val previewTransitions = remember(snapshot.transitions, hiddenCapCutTransitionClipIds) {
         if (hiddenCapCutTransitionClipIds.isEmpty()) snapshot.transitions
@@ -533,10 +591,15 @@ fun StudioScreen(
         exoPlayer.playWhenReady = wasPlaying && findActiveSpanIndex(v1Spans, latestPlayheadMs) >= 0
     }
 
-    // Attach GPU Effects pipeline once per structural LUT/stabilize configuration (avoids GL teardown stutter on split cuts)
+    val activeChainSignature = remember(previewEffectLayers) {
+        previewEffectLayers.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" }
+    }
+    // Attach GPU Effects pipeline once per structural chain/LUT/stabilize configuration
     LaunchedEffect(
         selectedVideo?.uri,
         bypassEffects,
+        activeChainSignature,
+        previewCatalogEffect?.shaderKey,
         snapshot.activePreset.id,
         snapshot.activePreset.lutData,
         snapshot.filterIntensity,
@@ -565,6 +628,7 @@ fun StudioScreen(
             filterIntensity = snapshot.filterIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
             bypass = bypassEffects,
+            bones = snapshot.bones,
         )
         exoPlayer.setVideoEffects(fx)
         if (!isPlaying) {
@@ -797,24 +861,34 @@ fun StudioScreen(
         }
     }
 
+    val effectiveStageRatio = remember(aspectPreset, customCanvasWidth, customCanvasHeight) {
+        if (aspectPreset == AspectPreset.CUSTOM) {
+            (customCanvasWidth.coerceAtLeast(240).toFloat() / customCanvasHeight.coerceAtLeast(240).toFloat())
+                .coerceIn(0.35f, 3.0f)
+        } else {
+            aspectPreset.ratio.coerceIn(0.35f, 3.0f)
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize().background(ObsidianBackground)) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBackground),
     ) {
-        // 1. CAPCUT TOP BAR
+        // 1. LUNA V3 TOP BAR
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ObsidianBackground)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onNavigateBackHome, modifier = Modifier.minimumInteractiveComponentSize()) {
                 Icon(Icons.Filled.Close, contentDescription = "Close editor", tint = Color.White)
             }
             IconButton(
-                onClick = { activeSheet = ActiveEditorSheet.EFFECTS },
+                onClick = { activeSheet = ActiveEditorSheet.EFFECTS_BROWSER },
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("top_search_effects"),
             ) {
                 Icon(Icons.Filled.Search, contentDescription = "Search Effects & Tools", tint = Color.White)
@@ -835,7 +909,7 @@ fun StudioScreen(
                         text = if (autosaveStatus == AutosaveStatus.SAVING) "Saving..." else "Autosaved",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (autosaveStatus == AutosaveStatus.SAVED) CyberCyan else TextSecondary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                     )
                 }
             }
@@ -843,10 +917,13 @@ fun StudioScreen(
             Surface(
                 color = ObsidianSurfaceContainer,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.border(1.dp, OutlineSubtle, RoundedCornerShape(8.dp)),
+                modifier = Modifier
+                    .border(1.dp, CyberCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .clickable { showLayoutSwitcher = true }
+                    .testTag("layout_switcher_button"),
             ) {
                 Text(
-                    text = "AI UHD",
+                    text = snapshot.editorLayoutMode.displayName,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = CyberCyan,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -856,16 +933,16 @@ fun StudioScreen(
             Surface(
                 color = ObsidianSurfaceContainer,
                 shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.clickable { showExportSheet = true },
+                modifier = Modifier.clickable { showCompositionSettings = true },
             ) {
                 Text(
                     text = projectResolution,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Button(
                 onClick = {
                     if (selectedVideo == null) {
@@ -877,12 +954,22 @@ fun StudioScreen(
                 },
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = ObsidianBackground),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 modifier = Modifier.height(34.dp).testTag("export_video_button"),
             ) {
                 Text("Export", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
             }
+            IconButton(
+                onClick = { showThreeDotMenu = true },
+                modifier = Modifier.size(36.dp).testTag("three_dot_menu_button"),
+            ) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "Studio Menu", tint = Color.White)
+            }
         }
+
+        // Main Workspace (supports side-by-side desktop LUNA FX panel on >= 600dp screens)
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
 
         // 2. VIDEO PREVIEW STAGE (Overlays & Texts sit ABOVE PlayerView with stationary gesture hit layer -> zero shake!)
         Box(
@@ -895,9 +982,9 @@ fun StudioScreen(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .aspectRatio(aspectPreset.ratio.coerceIn(0.45f, 1.85f), matchHeightConstraintsFirst = true)
+                    .aspectRatio(effectiveStageRatio, matchHeightConstraintsFirst = true)
                     .clipToBounds()
-                    .background(Color.Black),
+                    .background(Color(snapshot.canvasBackgroundArgb)),
                 contentAlignment = Alignment.Center,
             ) {
                 val halfW = with(density) { (maxWidth.toPx() * 0.5f).coerceAtLeast(1f) }
@@ -961,6 +1048,7 @@ fun StudioScreen(
                                 resizeMode = when (canvasFitMode) {
                                     CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                                 }
                                 layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -973,6 +1061,7 @@ fun StudioScreen(
                             pv.resizeMode = when (canvasFitMode) {
                                 CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                             }
                         },
                         modifier = Modifier
@@ -980,13 +1069,18 @@ fun StudioScreen(
                             .alpha(if (v1ActiveAtPlayhead) previewEvalTransform.opacity.coerceIn(0f, 1f) else 0f)
                             .graphicsLayer {
                                 val punchScale = 1f + punchFraction * 0.08f
-                                val scale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * previewClip.crop.scaleCrop * punchScale
+                                val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(previewClip.id, snapshot.bones)
+                                val baseScale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * previewClip.crop.scaleCrop * punchScale
+                                val sxRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleXPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
+                                val syRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleYPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
                                 val mirrorSign = if (previewClip.transform.mirrorHorizontal) -1f else 1f
-                                translationX = previewEvalTransform.posX * halfW
-                                translationY = -previewEvalTransform.posY * halfH
-                                scaleX = scale * mirrorSign
-                                scaleY = scale
-                                rotationZ = previewEvalTransform.rotateDeg + previewClip.crop.rotateDeg
+                                val flipVSign = if (previewClip.transform.flipVertical) -1f else 1f
+                                transformOrigin = TransformOrigin(previewClip.transform.pivotX.coerceIn(0f, 1f), previewClip.transform.pivotY.coerceIn(0f, 1f))
+                                translationX = (previewEvalTransform.posX + boneDelta.offsetX) * halfW
+                                translationY = -(previewEvalTransform.posY + boneDelta.offsetY) * halfH
+                                scaleX = baseScale * sxRatio * mirrorSign
+                                scaleY = baseScale * syRatio * flipVSign
+                                rotationZ = previewEvalTransform.rotateDeg + previewClip.crop.rotateDeg + boneDelta.rotationDeg
                             },
                     )
                     if (previewTimesliceActive && v1ActiveAtPlayhead) {
@@ -996,13 +1090,18 @@ fun StudioScreen(
                                 .alpha(previewEvalTransform.opacity.coerceIn(0f, 1f))
                                 .graphicsLayer {
                                     val punchScale = 1f + punchFraction * 0.08f
-                                    val scale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * previewClip.crop.scaleCrop * punchScale
+                                    val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(previewClip.id, snapshot.bones)
+                                    val baseScale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * previewClip.crop.scaleCrop * punchScale
+                                    val sxRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleXPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
+                                    val syRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleYPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
                                     val mirrorSign = if (previewClip.transform.mirrorHorizontal) -1f else 1f
-                                    translationX = previewEvalTransform.posX * halfW
-                                    translationY = -previewEvalTransform.posY * halfH
-                                    scaleX = scale * mirrorSign
-                                    scaleY = scale
-                                    rotationZ = previewEvalTransform.rotateDeg + previewClip.crop.rotateDeg
+                                    val flipVSign = if (previewClip.transform.flipVertical) -1f else 1f
+                                    transformOrigin = TransformOrigin(previewClip.transform.pivotX.coerceIn(0f, 1f), previewClip.transform.pivotY.coerceIn(0f, 1f))
+                                    translationX = (previewEvalTransform.posX + boneDelta.offsetX) * halfW
+                                    translationY = -(previewEvalTransform.posY + boneDelta.offsetY) * halfH
+                                    scaleX = baseScale * sxRatio * mirrorSign
+                                    scaleY = baseScale * syRatio * flipVSign
+                                    rotationZ = previewEvalTransform.rotateDeg + previewClip.crop.rotateDeg + boneDelta.rotationDeg
                                 },
                         ) {
                             val tick = timesliceCacheTick
@@ -1064,7 +1163,7 @@ fun StudioScreen(
                         Icon(Icons.Filled.VideoLibrary, null, tint = CyberCyan, modifier = Modifier.size(34.dp))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text("Import Video Clip", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                        Text("Tap to load clip into LUNA CapCut timeline", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Text("Tap to load clip into LUNA Cut timeline", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     }
                 }
 
@@ -1180,6 +1279,8 @@ fun StudioScreen(
                         ) {
                             Text(
                                 text = tx.text,
+                                fontFamily = lunaFontFamilyFor(tx.fontName),
+                                fontSize = tx.fontSizeSp.coerceIn(10f, 96f).sp,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = if (tx.bold) FontWeight.Bold else FontWeight.Normal,
                                 ),
@@ -1187,6 +1288,17 @@ fun StudioScreen(
                             )
                         }
                     }
+                }
+
+                // C2. Interactive Bones Rig Overlay when Bones tool or drawing is active
+                if (activeSheet == ActiveEditorSheet.BONES || isDrawingBoneMode) {
+                    BonesPreviewOverlay(
+                        bones = snapshot.bones,
+                        selectedBoneId = selectedBoneId,
+                        isDrawingBoneMode = isDrawingBoneMode,
+                        onTapAddJoint = onAddBoneAtPreview,
+                        onSelectBone = { onSelectBone(it) },
+                    )
                 }
 
                 // D. Stationary Preview Hit-Test + Drag/Pinch/Rotate Layer ABOVE Video Tracks, Overlays & Texts
@@ -1489,7 +1601,22 @@ fun StudioScreen(
             }
         }
 
-        // 4. CAPCUT MULTI-TRACK FILMSTRIP TIMELINE
+        // 4. LUNA NODE TOP BAR + MULTI-TRACK FILMSTRIP TIMELINE
+        if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_NODE) {
+            LunaNodeTopBar(
+                bones = snapshot.bones,
+                selectedNodeKey = selectedNodeKey,
+                onSelectNodeKey = { keyName ->
+                    selectedNodeKey = keyName
+                    when (keyName) {
+                        "bone" -> activeSheet = ActiveEditorSheet.BONES
+                        "audio" -> activeSheet = ActiveEditorSheet.VOLUME
+                        else -> activeSheet = ActiveEditorSheet.NODE_INSPECTOR
+                    }
+                },
+                onAddNodeEffect = { activeSheet = ActiveEditorSheet.EFFECTS_BROWSER },
+            )
+        }
         CapCutTimelineArea(
             spans = spans,
             transitions = snapshot.transitions,
@@ -1565,76 +1692,471 @@ fun StudioScreen(
             onSelectEffect = onSelectEffectLayer,
             onSelectText = onSelectText,
             onSelectAudio = onSelectAudio,
+            editorLayoutMode = snapshot.editorLayoutMode,
+            magneticSnapping = snapshot.magneticSnapping,
             modifier = Modifier.weight(0.54f),
         )
 
         // 5. BOTTOM CONTEXTUAL PANEL / TOOLBAR
-        when (activeSheet) {
-            ActiveEditorSheet.NONE -> {
-                when {
-                    selectedEffectId != null -> {
-                        val selFxId = selectedEffectId
-                        val selFx = snapshot.effectLayers.firstOrNull { it.id == selFxId }
-                        val canSplitFx = selFx != null && StudioViewModel.canSplitAtPlayhead(playheadMs, selFx.startMs, selFx.endMs)
-                        CapCutEffectSelectedBar(
-                            canSplit = canSplitFx,
-                            onBack = { onSelectEffectLayer(null) },
-                            onSplit = { onSplitEffect(selFxId) },
-                            onAdjust = { activeSheet = ActiveEditorSheet.EFFECTS },
-                            onReplace = { activeSheet = ActiveEditorSheet.EFFECTS },
-                            onDuplicate = { onDuplicateEffect(selFxId) },
-                            onObject = { activeSheet = ActiveEditorSheet.EFFECT_OBJECT },
-                            onDelete = { onDeleteEffect(selFxId) },
-                        )
-                    }
-                    selectedTextId != null -> {
-                        val selTxtId = selectedTextId
-                        val canSplitTxt = selectedTextTrack != null &&
-                            StudioViewModel.canSplitAtPlayhead(playheadMs, selectedTextTrack.startMs, selectedTextTrack.endMs)
-                        CapCutTextSelectedBar(
-                            canSplit = canSplitTxt,
-                            showGraphsButton = betweenKeyframesSeg != null,
-                            onBack = { onSelectText(null) },
-                            onAddText = {
-                                onSelectText(null)
-                                activeSheet = ActiveEditorSheet.TEXT
+        StudioBottomPanelHost(
+            activeSheet = activeSheet,
+            onChangeActiveSheet = { activeSheet = it },
+            snapshot = snapshot,
+            spans = spans,
+            activeClip = activeClip,
+            toolbarSpan = toolbarSpan,
+            presetsList = presetsList,
+            clipThumbnails = clipThumbnails,
+            reverseProgress = reverseProgress,
+            aspectPreset = aspectPreset,
+            playheadMs = playheadMs,
+            localPlayheadMs = localPlayheadMs,
+            selectedClipId = selectedClipId,
+            selectedOverlayId = selectedOverlayId,
+            selectedEffectId = selectedEffectId,
+            selectedTextId = selectedTextId,
+            selectedTextTrack = selectedTextTrack,
+            selectedTextLocalMs = selectedTextLocalMs,
+            selectedAudioId = selectedAudioId,
+            selectedKeyframeId = selectedKeyframeId,
+            selectedVolumeKeyframeId = selectedVolumeKeyframeId,
+            selectedBoneId = selectedBoneId,
+            isDrawingBoneMode = isDrawingBoneMode,
+            keyframeModeEnabled = keyframeModeEnabled,
+            isOnKeyframe = isOnKeyframe,
+            isPlayheadOnSelectedTarget = isPlayheadOnSelectedTarget,
+            betweenKeyframesSeg = betweenKeyframesSeg,
+            editingTransitionAfterId = editingTransitionAfterId,
+            previewCatalogEffect = previewCatalogEffect,
+            onSelectClip = onSelectClip,
+            onSelectOverlay = onSelectOverlay,
+            onSelectEffectLayer = onSelectEffectLayer,
+            onSelectText = onSelectText,
+            onSelectAudio = onSelectAudio,
+            onUndo = onUndo,
+            onSplitClip = onSplitClip,
+            onDuplicateClip = onDuplicateClip,
+            onDeleteClip = onDeleteClip,
+            onReplaceClipVideo = onReplaceClipVideo,
+            onMoveClipToOverlay = onMoveClipToOverlay,
+            onFreezeClip = onFreezeClip,
+            onReverseClip = onReverseClip,
+            onReverseMultipleClips = onReverseMultipleClips,
+            onSmoothAutoReverse = onSmoothAutoReverse,
+            onUpdateSmoothReverseConfig = onUpdateSmoothReverseConfig,
+            onResetClipAll = onResetClipAll,
+            onToggleBeat = onToggleBeat,
+            onUpdateSpeed = onUpdateSpeed,
+            onSetSegmentGraph = onSetSegmentGraph,
+            onToggleKeyframeMode = onToggleKeyframeMode,
+            onAddTransformKeyframe = onAddTransformKeyframe,
+            onDeleteTransformKeyframe = onDeleteTransformKeyframe,
+            onDeleteAllTransformKeyframes = onDeleteAllTransformKeyframes,
+            onToggleKeyframe = onToggleKeyframe,
+            onFillCanvas = onFillCanvas,
+            onResetTransform = onResetTransform,
+            onUpdateTransform = onUpdateTransform,
+            onUpdateTextTransform = onUpdateTextTransform,
+            onUpdateCrop = onUpdateCrop,
+            onUpdateMask = onUpdateMask,
+            onUpdateMotionBlur = onUpdateMotionBlur,
+            onUpdateStabilize = onUpdateStabilize,
+            onUpdateVolume = onUpdateVolume,
+            onAddClipVolumeKeyframe = onAddClipVolumeKeyframe,
+            onDeleteClipVolumeKeyframe = onDeleteClipVolumeKeyframe,
+            onDeleteAllClipVolumeKeyframes = onDeleteAllClipVolumeKeyframes,
+            onUpdateAudioVolume = onUpdateAudioVolume,
+            onAddAudioVolumeKeyframe = onAddAudioVolumeKeyframe,
+            onDeleteAudioVolumeKeyframe = onDeleteAudioVolumeKeyframe,
+            onDeleteAllAudioVolumeKeyframes = onDeleteAllAudioVolumeKeyframes,
+            onSplitAudio = onSplitAudio,
+            onDuplicateAudio = onDuplicateAudio,
+            onDeleteAudio = onDeleteAudio,
+            onUpdateOpacity = onUpdateOpacity,
+            onUpdateAnimation = onUpdateAnimation,
+            onApplyEffect = onApplyEffect,
+            onSplitEffect = onSplitEffect,
+            onDuplicateEffect = onDuplicateEffect,
+            onSetEffectObjectTarget = onSetEffectObjectTarget,
+            onDeleteEffect = onDeleteEffect,
+            onApplyCapCutTimeslice = onApplyCapCutTimeslice,
+            onApplyNodeTimeslice = onApplyNodeTimeslice,
+            onUpdateTimeslice = onUpdateTimeslice,
+            onToggleTimeslicePreview = onToggleTimeslicePreview,
+            onRemoveTimeslice = onRemoveTimeslice,
+            onSaveTimeslicePreset = onSaveTimeslicePreset,
+            onUpdateTransition = onUpdateTransition,
+            onUpdateAdjust = onUpdateAdjust,
+            onAutoAdjust = onAutoAdjust,
+            onResetAdjust = onResetAdjust,
+            onSelectPreset = onSelectPreset,
+            onChangeFilterIntensity = onChangeFilterIntensity,
+            onImportFfxOrCube = onImportFfxOrCube,
+            onPickOverlayMedia = onPickOverlayMedia,
+            onUpdateOverlay = onUpdateOverlay,
+            onSplitOverlay = onSplitOverlay,
+            onDuplicateOverlay = onDuplicateOverlay,
+            onDeleteOverlay = onDeleteOverlay,
+            onAddTextOrCaption = onAddTextOrCaption,
+            onUpdateTextTrack = onUpdateTextTrack,
+            onSplitText = onSplitText,
+            onGenerateAutoCaptions = onGenerateAutoCaptions,
+            onDeleteText = onDeleteText,
+            onPickAudioFile = onPickAudioFile,
+            onSelectAspect = onSelectAspect,
+            onSelectBg = onSelectBg,
+            onShowToast = onShowToast,
+            onToggleDrawBonesMode = onToggleDrawBonesMode,
+            onCreateRootBone = onCreateRootBone,
+            onCreateChildBone = onCreateChildBone,
+            onSelectBone = onSelectBone,
+            onUpdateBone = onUpdateBone,
+            onDeleteBone = onDeleteBone,
+            onAttachBoneToSelected = onAttachBoneToSelected,
+            onPreviewCatalogEffect = onPreviewCatalogEffect,
+            onAddEffectFromCatalog = onAddEffectFromCatalog,
+            onApplyOrUpdateCutCatalogEffect = onApplyOrUpdateCutCatalogEffect,
+            onToggleEffectEnabled = onToggleEffectEnabled,
+            onMoveEffectOrder = onMoveEffectOrder,
+            onUpdateEffectParams = onUpdateEffectParams,
+            onResetEffectParams = onResetEffectParams,
+            onToggleEffectFavorite = onToggleEffectFavorite,
+            onSetFitPresetToClip = onSetFitPresetToClip,
+            onApplyPresetWithFit = onApplyPresetWithFit,
+            onTogglePresetFavorite = onTogglePresetFavorite,
+            onSetPresetFolder = onSetPresetFolder,
+            onImportMultiplePresets = onImportMultiplePresets,
+            onUpdateSelectedClipProProps = onUpdateSelectedClipProProps,
+        )
+        } // end left Column inside Workspace Row
+
+        // Desktop LUNA FX Side Inspector Panel on large screens (>= 600dp)
+        if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_FX && screenWidthDp >= 600f) {
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+                    .background(ObsidianSurface)
+                    .border(1.dp, OutlineSubtle),
+            ) {
+                ProEffectChainPanel(
+                    effectLayers = snapshot.effectLayers,
+                    onOpenPresets = { activeSheet = ActiveEditorSheet.PRESETS_PRO },
+                    onOpenEffectsBrowser = { activeSheet = ActiveEditorSheet.EFFECTS_BROWSER },
+                    onToggleEnabled = onToggleEffectEnabled,
+                    onMoveOrder = onMoveEffectOrder,
+                    onUpdateParams = onUpdateEffectParams,
+                    onResetEffect = onResetEffectParams,
+                    onDeleteEffect = onDeleteEffect,
+                    onClose = { onSwitchEditorLayout(EditorLayoutMode.LUNA_PRO, screenWidthDp) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        } // end Workspace Row
+    } // end main Column
+
+    StudioModalHost(
+        layoutGlitchNonce = layoutGlitchNonce,
+        showLayoutSwitcher = showLayoutSwitcher,
+        onDismissLayoutSwitcher = { showLayoutSwitcher = false },
+        showThreeDotMenu = showThreeDotMenu,
+        onDismissThreeDotMenu = { showThreeDotMenu = false },
+        showCompositionSettings = showCompositionSettings,
+        onOpenCompositionSettings = { showCompositionSettings = true },
+        onDismissCompositionSettings = { showCompositionSettings = false },
+        showExportSheet = showExportSheet,
+        onOpenExportSheet = { showExportSheet = true },
+        onDismissExportSheet = { showExportSheet = false },
+        activeSheet = activeSheet,
+        snapshot = snapshot,
+        activeClip = activeClip,
+        spans = spans,
+        selectedVideo = selectedVideo,
+        hasAnyVideoMedia = hasAnyVideoMedia,
+        totalDurationMs = totalDurationMs,
+        exportState = exportState,
+        reverseProgress = reverseProgress,
+        aspectPreset = aspectPreset,
+        projectResolution = projectResolution,
+        projectFps = projectFps,
+        customCanvasWidth = customCanvasWidth,
+        customCanvasHeight = customCanvasHeight,
+        screenWidthDp = screenWidthDp,
+        onPickVideo = onPickVideo,
+        onSwitchEditorLayout = onSwitchEditorLayout,
+        onShareProjectZip = onShareProjectZip,
+        onResetExportState = onResetExportState,
+        onPreRenderPreview = onPreRenderPreview,
+        onFlipSelectedHorizontal = onFlipSelectedHorizontal,
+        onFlipSelectedVertical = onFlipSelectedVertical,
+        onApplyCanvasFitToSelected = onApplyCanvasFitToSelected,
+        onToggleClippingMaskSelected = onToggleClippingMaskSelected,
+        onToggleMagneticSnapping = onToggleMagneticSnapping,
+        onApplyCompositionSettings = onApplyCompositionSettings,
+        onStartExport = onStartExport,
+        onCancelExport = onCancelExport,
+        onSaveCopyAs = onSaveCopyAs,
+    )
+    } // end root Box
+}
+
+@Composable
+private fun StudioBottomPanelHost(
+    activeSheet: ActiveEditorSheet,
+    onChangeActiveSheet: (ActiveEditorSheet) -> Unit,
+    snapshot: TimelineSnapshot,
+    spans: List<ClipTimelineSpan>,
+    activeClip: VideoClipSegment,
+    toolbarSpan: ClipTimelineSpan,
+    presetsList: List<FfxPreset>,
+    clipThumbnails: Map<String, List<ImageBitmap>>,
+    reverseProgress: ReverseProgressState?,
+    aspectPreset: AspectPreset,
+    playheadMs: Long,
+    localPlayheadMs: Long,
+    selectedClipId: String?,
+    selectedOverlayId: String?,
+    selectedEffectId: String?,
+    selectedTextId: String?,
+    selectedTextTrack: TextTrackItem?,
+    selectedTextLocalMs: Long,
+    selectedAudioId: String?,
+    selectedKeyframeId: String?,
+    selectedVolumeKeyframeId: String?,
+    selectedBoneId: String?,
+    isDrawingBoneMode: Boolean,
+    keyframeModeEnabled: Boolean,
+    isOnKeyframe: Boolean,
+    isPlayheadOnSelectedTarget: Boolean,
+    betweenKeyframesSeg: Pair<String, EasingGraph>?,
+    editingTransitionAfterId: String?,
+    previewCatalogEffect: CatalogEffectSpec?,
+    onSelectClip: (String?) -> Unit,
+    onSelectOverlay: (String?) -> Unit,
+    onSelectEffectLayer: (String?) -> Unit,
+    onSelectText: (String?) -> Unit,
+    onSelectAudio: (String?) -> Unit,
+    onUndo: () -> Unit,
+    onSplitClip: () -> Unit,
+    onDuplicateClip: () -> Unit,
+    onDeleteClip: () -> Unit,
+    onReplaceClipVideo: () -> Unit,
+    onMoveClipToOverlay: () -> Unit,
+    onFreezeClip: () -> Unit,
+    onReverseClip: () -> Unit,
+    onReverseMultipleClips: (List<String>, Boolean, Boolean) -> Unit,
+    onSmoothAutoReverse: () -> Unit,
+    onUpdateSmoothReverseConfig: (String, SmoothReverseConfig) -> Unit,
+    onResetClipAll: () -> Unit,
+    onToggleBeat: () -> Unit,
+    onUpdateSpeed: (SpeedSettings) -> Unit,
+    onSetSegmentGraph: (String, EasingGraph) -> Unit,
+    onToggleKeyframeMode: () -> Unit,
+    onAddTransformKeyframe: () -> Unit,
+    onDeleteTransformKeyframe: () -> Unit,
+    onDeleteAllTransformKeyframes: () -> Unit,
+    onToggleKeyframe: () -> Unit,
+    onFillCanvas: () -> Unit,
+    onResetTransform: () -> Unit,
+    onUpdateTransform: (TransformSettings) -> Unit,
+    onUpdateTextTransform: (Float, Float, Float, Float, Float, Boolean) -> Unit,
+    onUpdateCrop: (CropSettings) -> Unit,
+    onUpdateMask: (MaskSettings) -> Unit,
+    onUpdateMotionBlur: (MotionBlurSettings) -> Unit,
+    onUpdateStabilize: (StabilizeMode) -> Unit,
+    onUpdateVolume: (Int, Boolean, Boolean) -> Unit,
+    onAddClipVolumeKeyframe: () -> Unit,
+    onDeleteClipVolumeKeyframe: () -> Unit,
+    onDeleteAllClipVolumeKeyframes: () -> Unit,
+    onUpdateAudioVolume: (String, Int, Boolean) -> Unit,
+    onAddAudioVolumeKeyframe: (String) -> Unit,
+    onDeleteAudioVolumeKeyframe: (String) -> Unit,
+    onDeleteAllAudioVolumeKeyframes: (String) -> Unit,
+    onSplitAudio: (String) -> Unit,
+    onDuplicateAudio: (String) -> Unit,
+    onDeleteAudio: (String) -> Unit,
+    onUpdateOpacity: (Float) -> Unit,
+    onUpdateAnimation: (AnimationSettings) -> Unit,
+    onApplyEffect: (CapCutEffectType, Float) -> Unit,
+    onSplitEffect: (String) -> Unit,
+    onDuplicateEffect: (String) -> Unit,
+    onSetEffectObjectTarget: (String, Boolean) -> Unit,
+    onDeleteEffect: (String) -> Unit,
+    onApplyCapCutTimeslice: () -> Unit,
+    onApplyNodeTimeslice: () -> Unit,
+    onUpdateTimeslice: (TimesliceSettings, Boolean) -> Unit,
+    onToggleTimeslicePreview: () -> Unit,
+    onRemoveTimeslice: () -> Unit,
+    onSaveTimeslicePreset: () -> Unit,
+    onUpdateTransition: (String, TransitionType, Float, Boolean) -> Unit,
+    onUpdateAdjust: (AdjustSettings) -> Unit,
+    onAutoAdjust: () -> Unit,
+    onResetAdjust: () -> Unit,
+    onSelectPreset: (FfxPreset) -> Unit,
+    onChangeFilterIntensity: (Float) -> Unit,
+    onImportFfxOrCube: () -> Unit,
+    onPickOverlayMedia: () -> Unit,
+    onUpdateOverlay: (OverlayTrackItem) -> Unit,
+    onSplitOverlay: (String) -> Unit,
+    onDuplicateOverlay: (String) -> Unit,
+    onDeleteOverlay: (String) -> Unit,
+    onAddTextOrCaption: (String, Boolean) -> Unit,
+    onUpdateTextTrack: (TextTrackItem) -> Unit,
+    onSplitText: (String) -> Unit,
+    onGenerateAutoCaptions: () -> Unit,
+    onDeleteText: (String) -> Unit,
+    onPickAudioFile: () -> Unit,
+    onSelectAspect: (AspectPreset) -> Unit,
+    onSelectBg: (Long) -> Unit,
+    onShowToast: (String) -> Unit,
+    onToggleDrawBonesMode: () -> Unit,
+    onCreateRootBone: () -> Unit,
+    onCreateChildBone: () -> Unit,
+    onSelectBone: (String?) -> Unit,
+    onUpdateBone: (RigBone, Boolean) -> Unit,
+    onDeleteBone: (String) -> Unit,
+    onAttachBoneToSelected: (String, String?) -> Unit,
+    onPreviewCatalogEffect: (CatalogEffectSpec?) -> Unit,
+    onAddEffectFromCatalog: (CatalogEffectSpec) -> Unit,
+    onApplyOrUpdateCutCatalogEffect: (CatalogEffectSpec) -> Unit,
+    onToggleEffectEnabled: (String) -> Unit,
+    onMoveEffectOrder: (String, Int) -> Unit,
+    onUpdateEffectParams: (String, Float, Float, Float, Float, Float, Boolean) -> Unit,
+    onResetEffectParams: (String) -> Unit,
+    onToggleEffectFavorite: (String) -> Unit,
+    onSetFitPresetToClip: (Boolean) -> Unit,
+    onApplyPresetWithFit: (FfxPreset) -> Unit,
+    onTogglePresetFavorite: (FfxPreset) -> Unit,
+    onSetPresetFolder: (FfxPreset, String) -> Unit,
+    onImportMultiplePresets: () -> Unit,
+    onUpdateSelectedClipProProps: (Boolean, (VideoClipSegment) -> VideoClipSegment) -> Unit,
+) {
+    when (activeSheet) {
+        ActiveEditorSheet.NONE -> {
+            when {
+                selectedEffectId != null -> {
+                    val selFxId = selectedEffectId
+                    val selFx = snapshot.effectLayers.firstOrNull { it.id == selFxId }
+                    val canSplitFx = selFx != null && StudioViewModel.canSplitAtPlayhead(playheadMs, selFx.startMs, selFx.endMs)
+                    CapCutEffectSelectedBar(
+                        canSplit = canSplitFx,
+                        onBack = { onSelectEffectLayer(null) },
+                        onSplit = { onSplitEffect(selFxId) },
+                        onAdjust = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS) },
+                        onReplace = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS) },
+                        onDuplicate = { onDuplicateEffect(selFxId) },
+                        onObject = { onChangeActiveSheet(ActiveEditorSheet.EFFECT_OBJECT) },
+                        onDelete = { onDeleteEffect(selFxId) },
+                    )
+                }
+                selectedTextId != null -> {
+                    val selTxtId = selectedTextId
+                    val canSplitTxt = selectedTextTrack != null &&
+                        StudioViewModel.canSplitAtPlayhead(playheadMs, selectedTextTrack.startMs, selectedTextTrack.endMs)
+                    CapCutTextSelectedBar(
+                        canSplit = canSplitTxt,
+                        showGraphsButton = betweenKeyframesSeg != null,
+                        onBack = { onSelectText(null) },
+                        onAddText = {
+                            onSelectText(null)
+                            onChangeActiveSheet(ActiveEditorSheet.TEXT)
+                        },
+                        onSplit = { onSplitText(selTxtId) },
+                        onStyle = { onChangeActiveSheet(ActiveEditorSheet.TEXT) },
+                        onTransform = { onChangeActiveSheet(ActiveEditorSheet.TRANSFORM) },
+                        onGraphs = { onChangeActiveSheet(ActiveEditorSheet.GRAPHS) },
+                        onAnimations = { onChangeActiveSheet(ActiveEditorSheet.ANIMATIONS) },
+                        onDelete = { onDeleteText(selTxtId) },
+                    )
+                }
+                selectedOverlayId != null -> {
+                    val selOvId = selectedOverlayId
+                    val selOv = snapshot.overlays.firstOrNull { it.id == selOvId }
+                    val canSplitOv = selOv != null && StudioViewModel.canSplitAtPlayhead(playheadMs, selOv.startMs, selOv.endMs)
+                    CapCutOverlaySelectedBar(
+                        canSplit = canSplitOv,
+                        onBack = { onSelectOverlay(null) },
+                        onOpenOverlayTools = { onChangeActiveSheet(ActiveEditorSheet.OVERLAY) },
+                        onTransform = { onChangeActiveSheet(ActiveEditorSheet.TRANSFORM) },
+                        onSplit = { onSplitOverlay(selOvId) },
+                        onDuplicate = { onDuplicateOverlay(selOvId) },
+                        onDelete = { onDeleteOverlay(selOvId) },
+                    )
+                }
+                selectedAudioId != null -> {
+                    val selAuId = selectedAudioId
+                    val selAu = snapshot.audioTracks.firstOrNull { it.id == selAuId }
+                    val canSplitAu = selAu != null && StudioViewModel.canSplitAtPlayhead(playheadMs, selAu.startMs, selAu.endMs)
+                    CapCutAudioSelectedBar(
+                        canSplit = canSplitAu,
+                        onBack = { onSelectAudio(null) },
+                        onVolume = { onChangeActiveSheet(ActiveEditorSheet.AUDIO_VOLUME) },
+                        onSplit = { onSplitAudio(selAuId) },
+                        onDuplicate = { onDuplicateAudio(selAuId) },
+                        onDelete = { onDeleteAudio(selAuId) },
+                    )
+                }
+                selectedClipId != null -> {
+                    if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_PRO) {
+                        LunaProBottomBar(
+                            clip = activeClip,
+                            onOpacityBlending = { onChangeActiveSheet(ActiveEditorSheet.OPACITY) },
+                            onAnimate = { onChangeActiveSheet(ActiveEditorSheet.ANIMATIONS) },
+                            onToggleRemoveBg = {
+                                onUpdateSelectedClipProProps(true) { it.copy(removeBackground = !it.removeBackground) }
                             },
-                            onSplit = { onSplitText(selTxtId) },
-                            onStyle = { activeSheet = ActiveEditorSheet.TEXT },
-                            onTransform = { activeSheet = ActiveEditorSheet.TRANSFORM },
-                            onGraphs = { activeSheet = ActiveEditorSheet.GRAPHS },
-                            onAnimations = { activeSheet = ActiveEditorSheet.ANIMATIONS },
-                            onDelete = { onDeleteText(selTxtId) },
+                            onOpenDepth = { onChangeActiveSheet(ActiveEditorSheet.REMOVE_BG_DEPTH) },
+                            onMoveTransform = { onChangeActiveSheet(ActiveEditorSheet.TRANSFORM) },
+                            onToggleMotionTrack = {
+                                onUpdateSelectedClipProProps(true) { it.copy(motionTrackEnabled = !it.motionTrackEnabled) }
+                            },
+                            onOpenBones = { onChangeActiveSheet(ActiveEditorSheet.BONES) },
+                            onOpenEffects = { onChangeActiveSheet(ActiveEditorSheet.PRO_EFFECT_CHAIN) },
+                            onReplace = onReplaceClipVideo,
                         )
-                    }
-                    selectedOverlayId != null -> {
-                        val selOvId = selectedOverlayId
-                        val selOv = snapshot.overlays.firstOrNull { it.id == selOvId }
-                        val canSplitOv = selOv != null && StudioViewModel.canSplitAtPlayhead(playheadMs, selOv.startMs, selOv.endMs)
-                        CapCutOverlaySelectedBar(
-                            canSplit = canSplitOv,
-                            onBack = { onSelectOverlay(null) },
-                            onOpenOverlayTools = { activeSheet = ActiveEditorSheet.OVERLAY },
-                            onTransform = { activeSheet = ActiveEditorSheet.TRANSFORM },
-                            onSplit = { onSplitOverlay(selOvId) },
-                            onDuplicate = { onDuplicateOverlay(selOvId) },
-                            onDelete = { onDeleteOverlay(selOvId) },
-                        )
-                    }
-                    selectedAudioId != null -> {
-                        val selAuId = selectedAudioId
-                        val selAu = snapshot.audioTracks.firstOrNull { it.id == selAuId }
-                        val canSplitAu = selAu != null && StudioViewModel.canSplitAtPlayhead(playheadMs, selAu.startMs, selAu.endMs)
-                        CapCutAudioSelectedBar(
-                            canSplit = canSplitAu,
-                            onBack = { onSelectAudio(null) },
-                            onVolume = { activeSheet = ActiveEditorSheet.AUDIO_VOLUME },
-                            onSplit = { onSplitAudio(selAuId) },
-                            onDuplicate = { onDuplicateAudio(selAuId) },
-                            onDelete = { onDeleteAudio(selAuId) },
-                        )
-                    }
-                    selectedClipId != null -> {
+                    } else if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_NODE) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(ObsidianBackground)
+                                .height(54.dp)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Inspector",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.Black,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(LunaMint)
+                                    .clickable { onChangeActiveSheet(ActiveEditorSheet.NODE_INSPECTOR) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                            Text(
+                                text = "Effects (${snapshot.effectLayers.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ObsidianSurfaceContainer)
+                                    .clickable { onChangeActiveSheet(ActiveEditorSheet.PRO_EFFECT_CHAIN) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                            Text(
+                                text = "Presets",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = CyberCyan,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ObsidianSurfaceContainer)
+                                    .clickable { onChangeActiveSheet(ActiveEditorSheet.PRESETS_PRO) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    } else {
                         val canSplit = StudioViewModel.canSplitAtPlayhead(playheadMs, toolbarSpan.startMs, toolbarSpan.endMs)
                         CapCutClipSelectedBar(
                             clip = activeClip,
@@ -1651,290 +2173,510 @@ fun StudioScreen(
                             onReverseToggle = onReverseClip,
                             onSmoothReverse = onSmoothAutoReverse,
                             onResetClipAll = onResetClipAll,
-                            onOpenSheet = { activeSheet = it },
+                            onOpenSheet = onChangeActiveSheet,
                         )
                     }
-                    else -> {
+                }
+                else -> {
+                    if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_PRO) {
+                        LunaProBottomBar(
+                            clip = activeClip,
+                            onOpacityBlending = { onChangeActiveSheet(ActiveEditorSheet.OPACITY) },
+                            onAnimate = { onChangeActiveSheet(ActiveEditorSheet.ANIMATIONS) },
+                            onToggleRemoveBg = {
+                                onUpdateSelectedClipProProps(true) { it.copy(removeBackground = !it.removeBackground) }
+                            },
+                            onOpenDepth = { onChangeActiveSheet(ActiveEditorSheet.REMOVE_BG_DEPTH) },
+                            onMoveTransform = { onChangeActiveSheet(ActiveEditorSheet.TRANSFORM) },
+                            onToggleMotionTrack = {
+                                onUpdateSelectedClipProProps(true) { it.copy(motionTrackEnabled = !it.motionTrackEnabled) }
+                            },
+                            onOpenBones = { onChangeActiveSheet(ActiveEditorSheet.BONES) },
+                            onOpenEffects = { onChangeActiveSheet(ActiveEditorSheet.PRO_EFFECT_CHAIN) },
+                            onReplace = onReplaceClipVideo,
+                        )
+                    } else {
                         CapCutMainBottomBar(
                             onSelectEditClip = { onSelectClip(activeClip.id) },
-                            onOpenSheet = { activeSheet = it },
+                            onOpenSheet = onChangeActiveSheet,
                         )
                     }
                 }
             }
-            ActiveEditorSheet.SPEED -> SpeedToolSheet(activeClip, onUpdateSpeed) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.GRAPHS -> {
-                val seg = betweenKeyframesSeg
-                if (seg != null) {
-                    KeyframeGraphsSheet(
-                        currentGraph = seg.second,
-                        onSelectGraph = { g -> onSetSegmentGraph(seg.first, g) },
-                        onClose = { activeSheet = ActiveEditorSheet.NONE },
-                    )
-                } else {
-                    activeSheet = ActiveEditorSheet.NONE
-                }
-            }
-            ActiveEditorSheet.TRANSFORM -> {
-                val selText = selectedTextTrack
-                val selOverlay = selectedOverlayId?.let { oid -> snapshot.overlays.firstOrNull { it.id == oid } }
-                when {
-                    selText != null -> {
-                        val evalTx = TextKeyframeEvaluator.evaluate(selText.keyframes, selectedTextLocalMs, selText)
-                        TransformToolSheet(
-                            targetLabel = "Text",
-                            evaluatedTransform = TransformSettings(
-                                posX = evalTx.posX,
-                                posY = evalTx.posY,
-                                zoomPercent = evalTx.scale * 100f,
-                                rotateDeg = evalTx.rotationDeg,
-                            ),
-                            opacity = evalTx.opacity,
-                            showMirror = false,
-                            showOpacity = true,
-                            keyframeModeEnabled = keyframeModeEnabled,
-                            keyframeCount = selText.keyframes.size,
-                            isOnKeyframe = isOnKeyframe,
-                            hasSelectedKeyframe = selectedKeyframeId != null && selText.keyframes.any { it.id == selectedKeyframeId },
-                            isPlayheadOnTarget = isPlayheadOnSelectedTarget,
-                            onOffClipAddKeyframeAttempt = { onShowToast("Move playhead onto clip first") },
-                            onToggleKeyframeMode = onToggleKeyframeMode,
-                            onAddKeyframe = onAddTransformKeyframe,
-                            onDeleteKeyframe = onDeleteTransformKeyframe,
-                            onDeleteAllKeyframes = onDeleteAllTransformKeyframes,
-                            onFillCanvas = onFillCanvas,
-                            onReset = { onUpdateTextTransform(0f, -0.55f, 100f, 0f, 1f, true) },
-                            onUpdateTransform = { tr, op ->
-                                onUpdateTextTransform(tr.posX, tr.posY, tr.zoomPercent, tr.rotateDeg, op, false)
-                            },
-                            onClose = { activeSheet = ActiveEditorSheet.NONE },
-                        )
-                    }
-                    selOverlay != null -> {
-                        TransformToolSheet(
-                            targetLabel = "Overlay",
-                            evaluatedTransform = TransformSettings(
-                                posX = selOverlay.posX,
-                                posY = selOverlay.posY,
-                                zoomPercent = selOverlay.scale * 100f,
-                                rotateDeg = selOverlay.rotationDeg,
-                            ),
-                            opacity = selOverlay.opacity,
-                            showMirror = false,
-                            showOpacity = true,
-                            keyframeModeEnabled = false,
-                            keyframeCount = 0,
-                            isOnKeyframe = false,
-                            hasSelectedKeyframe = false,
-                            onToggleKeyframeMode = onToggleKeyframeMode,
-                            onAddKeyframe = {},
-                            onDeleteKeyframe = {},
-                            onDeleteAllKeyframes = {},
-                            onFillCanvas = onFillCanvas,
-                            onReset = {
-                                onUpdateOverlay(selOverlay.copy(posX = 0f, posY = 0f, scale = 0.65f, rotationDeg = 0f, opacity = 1f))
-                            },
-                            onUpdateTransform = { tr, op ->
-                                onUpdateOverlay(
-                                    selOverlay.copy(
-                                        posX = tr.posX,
-                                        posY = tr.posY,
-                                        scale = (tr.zoomPercent / 100f).coerceIn(0.18f, 3.5f),
-                                        rotationDeg = tr.rotateDeg,
-                                        opacity = op,
-                                    )
-                                )
-                            },
-                            onClose = { activeSheet = ActiveEditorSheet.NONE },
-                        )
-                    }
-                    else -> {
-                        val evalClip = KeyframeEvaluator.evaluate(
-                            keyframes = activeClip.keyframes,
-                            localTimeMs = localPlayheadMs,
-                            baseTransform = activeClip.transform,
-                            baseOpacity = activeClip.opacity,
-                            baseAdjust = activeClip.adjust,
-                            baseFilterIntensity = snapshot.filterIntensity,
-                        )
-                        val evalTr = TransformSettings(
-                            posX = evalClip.posX,
-                            posY = evalClip.posY,
-                            zoomPercent = evalClip.zoomPercent,
-                            rotateDeg = evalClip.rotateDeg,
-                            mirrorHorizontal = activeClip.transform.mirrorHorizontal,
-                        )
-                        TransformToolSheet(
-                            targetLabel = "Video",
-                            evaluatedTransform = evalTr,
-                            opacity = evalClip.opacity,
-                            showMirror = true,
-                            showOpacity = false,
-                            keyframeModeEnabled = keyframeModeEnabled,
-                            keyframeCount = activeClip.keyframes.size,
-                            isOnKeyframe = isPlayheadOnSelectedTarget && activeClip.keyframes.any {
-                                it.id == selectedKeyframeId || abs(it.timeMs - localPlayheadMs) < 140L
-                            },
-                            hasSelectedKeyframe = selectedKeyframeId != null && activeClip.keyframes.any { it.id == selectedKeyframeId },
-                            isPlayheadOnTarget = isPlayheadOnSelectedTarget,
-                            onOffClipAddKeyframeAttempt = { onShowToast("Move playhead onto clip first") },
-                            onToggleKeyframeMode = onToggleKeyframeMode,
-                            onAddKeyframe = onAddTransformKeyframe,
-                            onDeleteKeyframe = onDeleteTransformKeyframe,
-                            onDeleteAllKeyframes = onDeleteAllTransformKeyframes,
-                            onFillCanvas = onFillCanvas,
-                            onReset = onResetTransform,
-                            onUpdateTransform = { tr, _ -> onUpdateTransform(tr) },
-                            onClose = { activeSheet = ActiveEditorSheet.NONE },
-                        )
-                    }
-                }
-            }
-            ActiveEditorSheet.CROP -> CropToolSheet(activeClip, onUpdateCrop) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.MASK -> MaskToolSheet(activeClip, onUpdateMask) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.MOTION_BLUR -> MotionBlurToolSheet(activeClip, onUpdateMotionBlur) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.STABILIZE -> StabilizeToolSheet(activeClip, onUpdateStabilize) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.VOLUME -> VolumeToolSheet(
-                clip = activeClip,
-                localPlayheadMs = localPlayheadMs,
-                selectedVolumeKeyframeId = selectedVolumeKeyframeId,
-                onUpdateVolume = onUpdateVolume,
-                onAddVolumeKeyframe = onAddClipVolumeKeyframe,
-                onDeleteVolumeKeyframe = onDeleteClipVolumeKeyframe,
-                onDeleteAllVolumeKeyframes = onDeleteAllClipVolumeKeyframes,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.AUDIO_VOLUME -> {
-                val selAudio = snapshot.audioTracks.firstOrNull { it.id == selectedAudioId } ?: snapshot.audioTracks.lastOrNull()
-                if (selAudio != null) {
-                    val localAuMs = (playheadMs - selAudio.startMs).coerceIn(0L, (selAudio.endMs - selAudio.startMs).coerceAtLeast(1L))
-                    AudioTrackVolumeSheet(
-                        audio = selAudio,
-                        localPlayheadMs = localAuMs,
-                        selectedVolumeKeyframeId = selectedVolumeKeyframeId,
-                        onUpdateVolume = { vol, rn -> onUpdateAudioVolume(selAudio.id, vol, rn) },
-                        onAddVolumeKeyframe = { onAddAudioVolumeKeyframe(selAudio.id) },
-                        onDeleteVolumeKeyframe = { onDeleteAudioVolumeKeyframe(selAudio.id) },
-                        onDeleteAllVolumeKeyframes = { onDeleteAllAudioVolumeKeyframes(selAudio.id) },
-                        onClose = { activeSheet = ActiveEditorSheet.NONE },
-                    )
-                } else {
-                    activeSheet = ActiveEditorSheet.NONE
-                }
-            }
-            ActiveEditorSheet.OPACITY -> OpacityToolSheet(activeClip, onUpdateOpacity) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.EFFECTS -> EffectsToolSheet(
-                activeEffects = snapshot.effectLayers,
-                selectedEffectId = selectedEffectId,
-                timesliceActive = activeClip.timeslice.enabled,
-                onOpenTimeslice = { activeSheet = ActiveEditorSheet.TIMESLICE },
-                onApplyEffect = onApplyEffect,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.EFFECT_OBJECT -> {
-                val selFx = snapshot.effectLayers.firstOrNull { it.id == selectedEffectId } ?: snapshot.effectLayers.lastOrNull()
-                if (selFx != null) {
-                    EffectObjectToolSheet(
-                        applyToAllVideos = selFx.applyToAllVideos,
-                        effectLabel = selFx.type.label,
-                        onSelectTarget = { all -> onSetEffectObjectTarget(selFx.id, all) },
-                        onClose = { activeSheet = ActiveEditorSheet.NONE },
-                    )
-                } else {
-                    activeSheet = ActiveEditorSheet.NONE
-                }
-            }
-            ActiveEditorSheet.ANIMATIONS -> AnimationsToolSheet(activeClip.animation, onUpdateAnimation) { activeSheet = ActiveEditorSheet.NONE }
-            ActiveEditorSheet.TRANSITIONS -> {
-                val afterId = editingTransitionAfterId ?: spans.firstOrNull()?.clip?.id ?: activeClip.id
-                TransitionsToolSheet(
-                    afterClipId = afterId,
-                    currentSpec = snapshot.transitions.firstOrNull { it.afterClipId == afterId },
-                    onUpdateTransition = onUpdateTransition,
-                    onClose = { activeSheet = ActiveEditorSheet.NONE },
+        }
+        ActiveEditorSheet.SPEED -> SpeedToolSheet(activeClip, onUpdateSpeed) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.GRAPHS -> {
+            val seg = betweenKeyframesSeg
+            if (seg != null) {
+                KeyframeGraphsSheet(
+                    currentGraph = seg.second,
+                    onSelectGraph = { g -> onSetSegmentGraph(seg.first, g) },
+                    onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
                 )
+            } else {
+                onChangeActiveSheet(ActiveEditorSheet.NONE)
             }
-            ActiveEditorSheet.ADJUST -> AdjustToolSheet(
-                adjust = activeClip.adjust,
-                onUpdateAdjust = onUpdateAdjust,
-                onSmartAuto = onAutoAdjust,
-                onReset = onResetAdjust,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.FILTERS -> FiltersToolSheet(
-                presets = presetsList,
-                activePreset = snapshot.activePreset,
-                filterIntensity = snapshot.filterIntensity,
-                onSelectPreset = onSelectPreset,
-                onChangeIntensity = onChangeFilterIntensity,
-                onImportFfxOrCube = onImportFfxOrCube,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.OVERLAY -> OverlayToolSheet(
-                overlays = snapshot.overlays,
-                selectedOverlayId = selectedOverlayId,
-                onPickOverlayMedia = onPickOverlayMedia,
-                onSelectOverlay = onSelectOverlay,
-                onUpdateOverlay = onUpdateOverlay,
-                onDeleteOverlay = onDeleteOverlay,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.TEXT, ActiveEditorSheet.CAPTIONS -> TextCaptionsToolSheet(
-                isCaptionsMode = activeSheet == ActiveEditorSheet.CAPTIONS,
-                texts = snapshot.textTracks,
-                selectedTextId = selectedTextId,
-                onSelectText = onSelectText,
-                onAddText = onAddTextOrCaption,
-                onUpdateText = onUpdateTextTrack,
-                onGenerateAutoCaptions = onGenerateAutoCaptions,
-                onDeleteText = onDeleteText,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.AUDIO -> AudioTrackToolSheet(
-                audioTracks = snapshot.audioTracks,
-                onPickAudioFile = onPickAudioFile,
-                onDeleteAudio = onDeleteAudio,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.ASPECT_RATIO, ActiveEditorSheet.BACKGROUND -> AspectBackgroundToolSheet(
-                isAspectMode = activeSheet == ActiveEditorSheet.ASPECT_RATIO,
-                aspectPreset = aspectPreset,
-                canvasBgArgb = snapshot.canvasBackgroundArgb,
-                onSelectAspect = onSelectAspect,
-                onSelectBg = onSelectBg,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.REVERSE -> ReverseClipsSheet(
-                clips = snapshot.clips,
-                clipThumbnails = clipThumbnails,
-                reverseProgress = reverseProgress,
-                onReverseSelected = { ids, revAudio ->
-                    onReverseMultipleClips(ids, false, revAudio)
-                },
-                onReverseAll = { revAudio ->
-                    val allIds = snapshot.clips.filter { !it.sourceUriString.isNullOrBlank() }.map { it.id }
-                    onReverseMultipleClips(allIds, true, revAudio)
-                },
-                onSmoothReverse = onSmoothAutoReverse,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.SMOOTH_REVERSE -> SmoothReverseSettingsSheet(
-                clip = activeClip,
-                onUpdateConfig = onUpdateSmoothReverseConfig,
-                onUndo = onUndo,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
-            )
-            ActiveEditorSheet.TIMESLICE -> TimesliceToolSheet(
-                clip = activeClip,
-                onApplyCapCutMode = onApplyCapCutTimeslice,
-                onApplyNodeMode = onApplyNodeTimeslice,
-                onUpdateTimeslice = onUpdateTimeslice,
-                onTogglePreview = onToggleTimeslicePreview,
-                onRemoveTimeslice = onRemoveTimeslice,
-                onSaveAsPreset = onSaveTimeslicePreset,
-                onClose = { activeSheet = ActiveEditorSheet.NONE },
+        }
+        ActiveEditorSheet.TRANSFORM -> {
+            val selText = selectedTextTrack
+            val selOverlay = selectedOverlayId?.let { oid -> snapshot.overlays.firstOrNull { it.id == oid } }
+            when {
+                selText != null -> {
+                    val evalTx = TextKeyframeEvaluator.evaluate(selText.keyframes, selectedTextLocalMs, selText)
+                    TransformToolSheet(
+                        targetLabel = "Text",
+                        evaluatedTransform = TransformSettings(
+                            posX = evalTx.posX,
+                            posY = evalTx.posY,
+                            zoomPercent = evalTx.scale * 100f,
+                            rotateDeg = evalTx.rotationDeg,
+                        ),
+                        opacity = evalTx.opacity,
+                        showMirror = false,
+                        showOpacity = true,
+                        keyframeModeEnabled = keyframeModeEnabled,
+                        keyframeCount = selText.keyframes.size,
+                        isOnKeyframe = isOnKeyframe,
+                        hasSelectedKeyframe = selectedKeyframeId != null && selText.keyframes.any { it.id == selectedKeyframeId },
+                        isPlayheadOnTarget = isPlayheadOnSelectedTarget,
+                        onOffClipAddKeyframeAttempt = { onShowToast("Move playhead onto clip first") },
+                        onToggleKeyframeMode = onToggleKeyframeMode,
+                        onAddKeyframe = onAddTransformKeyframe,
+                        onDeleteKeyframe = onDeleteTransformKeyframe,
+                        onDeleteAllKeyframes = onDeleteAllTransformKeyframes,
+                        onFillCanvas = onFillCanvas,
+                        onReset = { onUpdateTextTransform(0f, -0.55f, 100f, 0f, 1f, true) },
+                        onUpdateTransform = { tr, op ->
+                            onUpdateTextTransform(tr.posX, tr.posY, tr.zoomPercent, tr.rotateDeg, op, false)
+                        },
+                        onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+                    )
+                }
+                selOverlay != null -> {
+                    TransformToolSheet(
+                        targetLabel = "Overlay",
+                        evaluatedTransform = TransformSettings(
+                            posX = selOverlay.posX,
+                            posY = selOverlay.posY,
+                            zoomPercent = selOverlay.scale * 100f,
+                            rotateDeg = selOverlay.rotationDeg,
+                        ),
+                        opacity = selOverlay.opacity,
+                        showMirror = false,
+                        showOpacity = true,
+                        keyframeModeEnabled = false,
+                        keyframeCount = 0,
+                        isOnKeyframe = false,
+                        hasSelectedKeyframe = false,
+                        onToggleKeyframeMode = onToggleKeyframeMode,
+                        onAddKeyframe = {},
+                        onDeleteKeyframe = {},
+                        onDeleteAllKeyframes = {},
+                        onFillCanvas = onFillCanvas,
+                        onReset = {
+                            onUpdateOverlay(selOverlay.copy(posX = 0f, posY = 0f, scale = 0.65f, rotationDeg = 0f, opacity = 1f))
+                        },
+                        onUpdateTransform = { tr, op ->
+                            onUpdateOverlay(
+                                selOverlay.copy(
+                                    posX = tr.posX,
+                                    posY = tr.posY,
+                                    scale = (tr.zoomPercent / 100f).coerceIn(0.18f, 3.5f),
+                                    rotationDeg = tr.rotateDeg,
+                                    opacity = op,
+                                )
+                            )
+                        },
+                        onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+                    )
+                }
+                else -> {
+                    val evalClip = KeyframeEvaluator.evaluate(
+                        keyframes = activeClip.keyframes,
+                        localTimeMs = localPlayheadMs,
+                        baseTransform = activeClip.transform,
+                        baseOpacity = activeClip.opacity,
+                        baseAdjust = activeClip.adjust,
+                        baseFilterIntensity = snapshot.filterIntensity,
+                    )
+                    val evalTr = TransformSettings(
+                        posX = evalClip.posX,
+                        posY = evalClip.posY,
+                        zoomPercent = evalClip.zoomPercent,
+                        rotateDeg = evalClip.rotateDeg,
+                        mirrorHorizontal = activeClip.transform.mirrorHorizontal,
+                    )
+                    TransformToolSheet(
+                        targetLabel = "Video",
+                        evaluatedTransform = evalTr,
+                        opacity = evalClip.opacity,
+                        showMirror = true,
+                        showOpacity = false,
+                        keyframeModeEnabled = keyframeModeEnabled,
+                        keyframeCount = activeClip.keyframes.size,
+                        isOnKeyframe = isPlayheadOnSelectedTarget && activeClip.keyframes.any {
+                            it.id == selectedKeyframeId || abs(it.timeMs - localPlayheadMs) < 140L
+                        },
+                        hasSelectedKeyframe = selectedKeyframeId != null && activeClip.keyframes.any { it.id == selectedKeyframeId },
+                        isPlayheadOnTarget = isPlayheadOnSelectedTarget,
+                        onOffClipAddKeyframeAttempt = { onShowToast("Move playhead onto clip first") },
+                        onToggleKeyframeMode = onToggleKeyframeMode,
+                        onAddKeyframe = onAddTransformKeyframe,
+                        onDeleteKeyframe = onDeleteTransformKeyframe,
+                        onDeleteAllKeyframes = onDeleteAllTransformKeyframes,
+                        onFillCanvas = onFillCanvas,
+                        onReset = onResetTransform,
+                        onUpdateTransform = { tr, _ -> onUpdateTransform(tr) },
+                        onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+                    )
+                }
+            }
+        }
+        ActiveEditorSheet.CROP -> CropToolSheet(activeClip, onUpdateCrop) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.MASK -> MaskToolSheet(activeClip, onUpdateMask) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.MOTION_BLUR -> MotionBlurToolSheet(activeClip, onUpdateMotionBlur) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.STABILIZE -> StabilizeToolSheet(activeClip, onUpdateStabilize) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.VOLUME -> VolumeToolSheet(
+            clip = activeClip,
+            localPlayheadMs = localPlayheadMs,
+            selectedVolumeKeyframeId = selectedVolumeKeyframeId,
+            onUpdateVolume = onUpdateVolume,
+            onAddVolumeKeyframe = onAddClipVolumeKeyframe,
+            onDeleteVolumeKeyframe = onDeleteClipVolumeKeyframe,
+            onDeleteAllVolumeKeyframes = onDeleteAllClipVolumeKeyframes,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.AUDIO_VOLUME -> {
+            val selAudio = snapshot.audioTracks.firstOrNull { it.id == selectedAudioId } ?: snapshot.audioTracks.lastOrNull()
+            if (selAudio != null) {
+                val localAuMs = (playheadMs - selAudio.startMs).coerceIn(0L, (selAudio.endMs - selAudio.startMs).coerceAtLeast(1L))
+                AudioTrackVolumeSheet(
+                    audio = selAudio,
+                    localPlayheadMs = localAuMs,
+                    selectedVolumeKeyframeId = selectedVolumeKeyframeId,
+                    onUpdateVolume = { vol, rn -> onUpdateAudioVolume(selAudio.id, vol, rn) },
+                    onAddVolumeKeyframe = { onAddAudioVolumeKeyframe(selAudio.id) },
+                    onDeleteVolumeKeyframe = { onDeleteAudioVolumeKeyframe(selAudio.id) },
+                    onDeleteAllVolumeKeyframes = { onDeleteAllAudioVolumeKeyframes(selAudio.id) },
+                    onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+                )
+            } else {
+                onChangeActiveSheet(ActiveEditorSheet.NONE)
+            }
+        }
+        ActiveEditorSheet.OPACITY -> OpacityToolSheet(activeClip, onUpdateOpacity) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.EFFECTS -> EffectsToolSheet(
+            activeEffects = snapshot.effectLayers,
+            selectedEffectId = selectedEffectId,
+            timesliceActive = activeClip.timeslice.enabled,
+            onOpenTimeslice = { onChangeActiveSheet(ActiveEditorSheet.TIMESLICE) },
+            onApplyEffect = onApplyEffect,
+            onApplyCatalogEffect = onApplyOrUpdateCutCatalogEffect,
+            onUpdateEffectParams = onUpdateEffectParams,
+            onResetEffectParams = onResetEffectParams,
+            onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS_BROWSER) },
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.EFFECTS_BROWSER -> EffectsBrowserSheet(
+            favoriteIds = snapshot.effectFavoriteIds,
+            recentIds = snapshot.effectRecentIds,
+            myEffectIds = snapshot.myEffectIds,
+            previewSpec = previewCatalogEffect,
+            onPreviewEffect = onPreviewCatalogEffect,
+            onAddEffect = { spec ->
+                onAddEffectFromCatalog(spec)
+                onChangeActiveSheet(
+                    if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_PRO) {
+                        ActiveEditorSheet.PRO_EFFECT_CHAIN
+                    } else {
+                        ActiveEditorSheet.NONE
+                    }
+                )
+            },
+            onToggleFavorite = onToggleEffectFavorite,
+            onOpenTimesliceSheet = { onChangeActiveSheet(ActiveEditorSheet.TIMESLICE) },
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.PRO_EFFECT_CHAIN -> ProEffectChainPanel(
+            effectLayers = snapshot.effectLayers,
+            onOpenPresets = { onChangeActiveSheet(ActiveEditorSheet.PRESETS_PRO) },
+            onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS_BROWSER) },
+            onToggleEnabled = onToggleEffectEnabled,
+            onMoveOrder = onMoveEffectOrder,
+            onUpdateParams = onUpdateEffectParams,
+            onResetEffect = onResetEffectParams,
+            onDeleteEffect = onDeleteEffect,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.BONES -> {
+            val attachTargets = remember(snapshot.clips, snapshot.overlays, snapshot.textTracks) {
+                snapshot.clips.map { it.id to it.displayName } +
+                    snapshot.overlays.map { it.id to "Layer: ${it.displayName.take(10)}" } +
+                    snapshot.textTracks.map { it.id to "Text: ${it.text.take(10)}" }
+            }
+            BonesToolPanel(
+                bones = snapshot.bones,
+                selectedBoneId = selectedBoneId,
+                isDrawingBoneMode = isDrawingBoneMode,
+                attachTargets = attachTargets,
+                onToggleDrawBones = onToggleDrawBonesMode,
+                onCreateBone = onCreateRootBone,
+                onCreateChildBone = onCreateChildBone,
+                onSelectBone = onSelectBone,
+                onUpdateBone = onUpdateBone,
+                onDeleteBone = onDeleteBone,
+                onAttachBone = onAttachBoneToSelected,
+                onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
             )
         }
+        ActiveEditorSheet.PRESETS_PRO -> PresetsProSheet(
+            presets = presetsList,
+            activePresetId = snapshot.activePreset.id,
+            fitToClip = snapshot.fitPresetToClip,
+            recentIds = snapshot.presetRecentIds,
+            folderMap = snapshot.presetFolderMap,
+            onToggleFitToClip = onSetFitPresetToClip,
+            onApplyPresetWithFit = onApplyPresetWithFit,
+            onToggleFavorite = onTogglePresetFavorite,
+            onAssignFolder = onSetPresetFolder,
+            onImportMultiplePresets = onImportMultiplePresets,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.REMOVE_BG_DEPTH -> RemoveBgDepthSheet(
+            clip = activeClip,
+            onUpdateClip = { updater -> onUpdateSelectedClipProProps(false, updater) },
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.NODE_INSPECTOR -> {
+            val evalClip = KeyframeEvaluator.evaluate(
+                keyframes = activeClip.keyframes,
+                localTimeMs = localPlayheadMs,
+                baseTransform = activeClip.transform,
+                baseOpacity = activeClip.opacity,
+                baseAdjust = activeClip.adjust,
+                baseFilterIntensity = snapshot.filterIntensity,
+            )
+            val evalTr = activeClip.transform.copy(
+                posX = evalClip.posX,
+                posY = evalClip.posY,
+                zoomPercent = evalClip.zoomPercent,
+                rotateDeg = evalClip.rotateDeg,
+            )
+            val targets = remember(snapshot.clips, snapshot.bones, activeClip.id) {
+                snapshot.clips.filter { it.id != activeClip.id }.map { it.id to it.displayName } +
+                    snapshot.bones.map { it.id to it.name }
+            }
+            LunaNodeInspectorPanel(
+                clip = activeClip,
+                evaluatedTransform = evalTr,
+                hasKeyframeAtPlayhead = isOnKeyframe,
+                linkTargets = targets,
+                onUpdateTransform = onUpdateTransform,
+                onToggleKeyframe = onToggleKeyframe,
+                onUpdateClipProps = { updater -> onUpdateSelectedClipProProps(false, updater) },
+                onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS_BROWSER) },
+                onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+            )
+        }
+        ActiveEditorSheet.EFFECT_OBJECT -> {
+            val selFx = snapshot.effectLayers.firstOrNull { it.id == selectedEffectId } ?: snapshot.effectLayers.lastOrNull()
+            if (selFx != null) {
+                EffectObjectToolSheet(
+                    applyToAllVideos = selFx.applyToAllVideos,
+                    effectLabel = selFx.type.label,
+                    onSelectTarget = { all -> onSetEffectObjectTarget(selFx.id, all) },
+                    onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+                )
+            } else {
+                onChangeActiveSheet(ActiveEditorSheet.NONE)
+            }
+        }
+        ActiveEditorSheet.ANIMATIONS -> AnimationsToolSheet(activeClip.animation, onUpdateAnimation) { onChangeActiveSheet(ActiveEditorSheet.NONE) }
+        ActiveEditorSheet.TRANSITIONS -> {
+            val afterId = editingTransitionAfterId ?: spans.firstOrNull()?.clip?.id ?: activeClip.id
+            TransitionsToolSheet(
+                afterClipId = afterId,
+                currentSpec = snapshot.transitions.firstOrNull { it.afterClipId == afterId },
+                onUpdateTransition = onUpdateTransition,
+                onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+            )
+        }
+        ActiveEditorSheet.ADJUST -> AdjustToolSheet(
+            adjust = activeClip.adjust,
+            onUpdateAdjust = onUpdateAdjust,
+            onSmartAuto = onAutoAdjust,
+            onReset = onResetAdjust,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.FILTERS -> FiltersToolSheet(
+            presets = presetsList,
+            activePreset = snapshot.activePreset,
+            filterIntensity = snapshot.filterIntensity,
+            onSelectPreset = onSelectPreset,
+            onChangeIntensity = onChangeFilterIntensity,
+            onImportFfxOrCube = onImportFfxOrCube,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.OVERLAY -> OverlayToolSheet(
+            overlays = snapshot.overlays,
+            selectedOverlayId = selectedOverlayId,
+            onPickOverlayMedia = onPickOverlayMedia,
+            onSelectOverlay = onSelectOverlay,
+            onUpdateOverlay = onUpdateOverlay,
+            onDeleteOverlay = onDeleteOverlay,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.TEXT, ActiveEditorSheet.CAPTIONS -> TextCaptionsToolSheet(
+            isCaptionsMode = activeSheet == ActiveEditorSheet.CAPTIONS,
+            texts = snapshot.textTracks,
+            selectedTextId = selectedTextId,
+            onSelectText = onSelectText,
+            onAddText = onAddTextOrCaption,
+            onUpdateText = onUpdateTextTrack,
+            onGenerateAutoCaptions = onGenerateAutoCaptions,
+            onDeleteText = onDeleteText,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.AUDIO -> AudioTrackToolSheet(
+            audioTracks = snapshot.audioTracks,
+            onPickAudioFile = onPickAudioFile,
+            onDeleteAudio = onDeleteAudio,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.ASPECT_RATIO, ActiveEditorSheet.BACKGROUND -> AspectBackgroundToolSheet(
+            isAspectMode = activeSheet == ActiveEditorSheet.ASPECT_RATIO,
+            aspectPreset = aspectPreset,
+            canvasBgArgb = snapshot.canvasBackgroundArgb,
+            onSelectAspect = onSelectAspect,
+            onSelectBg = onSelectBg,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.REVERSE -> ReverseClipsSheet(
+            clips = snapshot.clips,
+            clipThumbnails = clipThumbnails,
+            reverseProgress = reverseProgress,
+            onReverseSelected = { ids, revAudio ->
+                onReverseMultipleClips(ids, false, revAudio)
+            },
+            onReverseAll = { revAudio ->
+                val allIds = snapshot.clips.filter { !it.sourceUriString.isNullOrBlank() }.map { it.id }
+                onReverseMultipleClips(allIds, true, revAudio)
+            },
+            onSmoothReverse = onSmoothAutoReverse,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.SMOOTH_REVERSE -> SmoothReverseSettingsSheet(
+            clip = activeClip,
+            onUpdateConfig = onUpdateSmoothReverseConfig,
+            onUndo = onUndo,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+        ActiveEditorSheet.TIMESLICE -> TimesliceToolSheet(
+            clip = activeClip,
+            onApplyCapCutMode = onApplyCapCutTimeslice,
+            onApplyNodeMode = onApplyNodeTimeslice,
+            onUpdateTimeslice = onUpdateTimeslice,
+            onTogglePreview = onToggleTimeslicePreview,
+            onRemoveTimeslice = onRemoveTimeslice,
+            onSaveAsPreset = onSaveTimeslicePreset,
+            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+        )
+    }
+}
+
+@Composable
+private fun StudioModalHost(
+    layoutGlitchNonce: Int,
+    showLayoutSwitcher: Boolean,
+    onDismissLayoutSwitcher: () -> Unit,
+    showThreeDotMenu: Boolean,
+    onDismissThreeDotMenu: () -> Unit,
+    showCompositionSettings: Boolean,
+    onOpenCompositionSettings: () -> Unit,
+    onDismissCompositionSettings: () -> Unit,
+    showExportSheet: Boolean,
+    onOpenExportSheet: () -> Unit,
+    onDismissExportSheet: () -> Unit,
+    activeSheet: ActiveEditorSheet,
+    snapshot: TimelineSnapshot,
+    activeClip: VideoClipSegment,
+    spans: List<ClipTimelineSpan>,
+    selectedVideo: VideoMetadata?,
+    hasAnyVideoMedia: Boolean,
+    totalDurationMs: Long,
+    exportState: ExportUiState,
+    reverseProgress: ReverseProgressState?,
+    aspectPreset: AspectPreset,
+    projectResolution: String,
+    projectFps: Int,
+    customCanvasWidth: Int,
+    customCanvasHeight: Int,
+    screenWidthDp: Float,
+    onPickVideo: () -> Unit,
+    onSwitchEditorLayout: (EditorLayoutMode, Float) -> Unit,
+    onShareProjectZip: () -> Unit,
+    onResetExportState: () -> Unit,
+    onPreRenderPreview: () -> Unit,
+    onFlipSelectedHorizontal: () -> Unit,
+    onFlipSelectedVertical: () -> Unit,
+    onApplyCanvasFitToSelected: (CanvasFitMode) -> Unit,
+    onToggleClippingMaskSelected: () -> Unit,
+    onToggleMagneticSnapping: () -> Unit,
+    onApplyCompositionSettings: (AspectPreset, Int, Int, String, Int, Long) -> Unit,
+    onStartExport: (ExportConfig) -> Unit,
+    onCancelExport: () -> Unit,
+    onSaveCopyAs: (ExportRecord) -> Unit,
+) {
+    LayoutGlitchOverlay(triggerNonce = layoutGlitchNonce)
+
+    if (showLayoutSwitcher) {
+        LayoutSwitcherSheet(
+            currentMode = snapshot.editorLayoutMode,
+            screenWidthDp = screenWidthDp,
+            onSelectMode = { mode -> onSwitchEditorLayout(mode, screenWidthDp) },
+            onDismiss = onDismissLayoutSwitcher,
+        )
+    }
+
+    if (showThreeDotMenu) {
+        StudioThreeDotMenuSheet(
+            magneticSnapping = snapshot.magneticSnapping,
+            hasClippingMask = activeClip.clippingMaskClipId != null,
+            onOpenCompositionSettings = onOpenCompositionSettings,
+            onShareProjectZip = onShareProjectZip,
+            onOpenExport = {
+                if (selectedVideo == null) onPickVideo() else {
+                    onResetExportState()
+                    onOpenExportSheet()
+                }
+            },
+            onCollaboratePro = onShareProjectZip,
+            onPreRender = onPreRenderPreview,
+            onFlipHorizontal = onFlipSelectedHorizontal,
+            onFlipVertical = onFlipSelectedVertical,
+            onFitToComp = { onApplyCanvasFitToSelected(CanvasFitMode.FIT) },
+            onFillToComp = { onApplyCanvasFitToSelected(CanvasFitMode.FILL) },
+            onStretchToComp = { onApplyCanvasFitToSelected(CanvasFitMode.STRETCH) },
+            onToggleClippingMask = onToggleClippingMaskSelected,
+            onToggleMagneticSnapping = onToggleMagneticSnapping,
+            onDismiss = onDismissThreeDotMenu,
+        )
+    }
+
+    if (showCompositionSettings) {
+        CompositionSettingsDialog(
+            initialAspect = aspectPreset,
+            initialCustomWidth = customCanvasWidth,
+            initialCustomHeight = customCanvasHeight,
+            initialResolution = projectResolution,
+            initialFps = projectFps,
+            initialBackgroundArgb = snapshot.canvasBackgroundArgb,
+            onApply = { asp, w, h, res, fps, bg ->
+                onApplyCompositionSettings(asp, w, h, res, fps, bg)
+                onDismissCompositionSettings()
+            },
+            onDismiss = onDismissCompositionSettings,
+        )
     }
 
     if (reverseProgress != null && activeSheet != ActiveEditorSheet.REVERSE) {
@@ -1996,10 +2738,15 @@ fun StudioScreen(
                 timelineDurationMs = totalDurationMs,
                 preset = snapshot.activePreset,
                 exportState = exportState,
+                aspectPreset = aspectPreset,
+                projectResolution = projectResolution,
+                projectFps = projectFps,
+                customWidth = customCanvasWidth,
+                customHeight = customCanvasHeight,
                 onStartExport = onStartExport,
                 onCancelExport = onCancelExport,
                 onSaveCopyAs = onSaveCopyAs,
-                onDismiss = { showExportSheet = false },
+                onDismiss = onDismissExportSheet,
             )
         }
     }
@@ -2110,9 +2857,13 @@ private fun UpperVideoTrackPreviewLayer(
         }
     }
 
+    val upperChainSignature = remember(upperSharedEffects) {
+        upperSharedEffects.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" }
+    }
     LaunchedEffect(
         trackIndex,
         bypassEffects,
+        upperChainSignature,
         snapshot.activePreset.id,
         snapshot.activePreset.lutData,
         snapshot.filterIntensity,
@@ -2140,6 +2891,7 @@ private fun UpperVideoTrackPreviewLayer(
             filterIntensity = snapshot.filterIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
             bypass = bypassEffects,
+            bones = snapshot.bones,
         )
         upperPlayer.setVideoEffects(fx)
     }
@@ -2253,13 +3005,18 @@ private fun UpperVideoTrackPreviewLayer(
                 .alpha(evalTransform.opacity.coerceIn(0f, 1f))
                 .graphicsLayer {
                     val punchScale = 1f + punchFraction * 0.08f
-                    val scale = (evalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * fallbackClip.crop.scaleCrop * punchScale
+                    val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(fallbackClip.id, snapshot.bones)
+                    val baseScale = (evalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * fallbackClip.crop.scaleCrop * punchScale
+                    val sxRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleXPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
+                    val syRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleYPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
                     val mirrorSign = if (fallbackClip.transform.mirrorHorizontal) -1f else 1f
-                    translationX = evalTransform.posX * halfW
-                    translationY = -evalTransform.posY * halfH
-                    scaleX = scale * mirrorSign
-                    scaleY = scale
-                    rotationZ = evalTransform.rotateDeg + fallbackClip.crop.rotateDeg
+                    val flipVSign = if (fallbackClip.transform.flipVertical) -1f else 1f
+                    transformOrigin = TransformOrigin(fallbackClip.transform.pivotX.coerceIn(0f, 1f), fallbackClip.transform.pivotY.coerceIn(0f, 1f))
+                    translationX = (evalTransform.posX + boneDelta.offsetX) * halfW
+                    translationY = -(evalTransform.posY + boneDelta.offsetY) * halfH
+                    scaleX = baseScale * sxRatio * mirrorSign
+                    scaleY = baseScale * syRatio * flipVSign
+                    rotationZ = evalTransform.rotateDeg + fallbackClip.crop.rotateDeg + boneDelta.rotationDeg
                 }
                 .then(
                     if (isSelected) Modifier.border(2.dp, CyberCyan, RoundedCornerShape(4.dp))
@@ -2275,6 +3032,7 @@ private fun UpperVideoTrackPreviewLayer(
                         resizeMode = when (canvasFitMode) {
                             CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                             CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                         }
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2287,6 +3045,7 @@ private fun UpperVideoTrackPreviewLayer(
                     pv.resizeMode = when (canvasFitMode) {
                         CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                         CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     }
                 },
                 modifier = Modifier.fillMaxSize(),

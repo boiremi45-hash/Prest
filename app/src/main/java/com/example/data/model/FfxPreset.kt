@@ -25,7 +25,7 @@ data class FfxPreset(
     val description: String = "",
     val sourceType: String = "studio",
     val presetFormat: String = "FFX",
-    val ffxVersion: String = "AE 2024 (RIFX)",
+    val ffxVersion: String = "LUNA Preset v2 (RIFX)",
     val effectModules: List<String> = emptyList(),
     val unsupportedModules: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
@@ -48,6 +48,8 @@ data class FfxPreset(
     val lutSize: Int = 0,
     val lutData: String = "",
     val rawHeaderSnippet: String = "",
+    val keyframesJson: String = "",
+    val folderName: String = "General",
     val usageCount: Long = 0L,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
@@ -79,6 +81,8 @@ data class FfxPreset(
         letterboxRatio = letterboxRatio.coerceIn(0.0, 0.35),
         lutSize = lutSize.coerceIn(0, 65),
         rawHeaderSnippet = rawHeaderSnippet.take(1000),
+        keyframesJson = keyframesJson.take(12_000),
+        folderName = folderName.trim().take(48).ifEmpty { "General" },
         usageCount = usageCount.coerceAtLeast(0L),
     )
 }

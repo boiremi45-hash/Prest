@@ -13,22 +13,28 @@ import com.example.data.model.AspectPreset
 import com.example.data.model.AudioTrackItem
 import com.example.data.model.CanvasFitMode
 import com.example.data.model.CapCutEffectType
+import com.example.data.model.CatalogEffectSpec
 import com.example.data.model.ClipTimelineSpan
 import com.example.data.model.CropSettings
 import com.example.data.model.CurvePoint
 import com.example.data.model.CurveSpeedPreset
 import com.example.data.model.EasingGraph
+import com.example.data.model.EditorLayoutMode
 import com.example.data.model.ExportRecord
 import com.example.data.model.FfxPreset
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.KeyframeNode
+import com.example.data.model.LunaEffectsCatalog
 import com.example.data.model.LunaProjectSummary
 import com.example.data.model.MaskSettings
 import com.example.data.model.MotionBlurSettings
 import com.example.data.model.OverlayTrackItem
 import com.example.data.model.PersistedProjectState
 import com.example.data.model.PresetCategory
+import com.example.data.model.PresetKeyframeStretchHelper
+import com.example.data.model.PreviewQuality
 import com.example.data.model.RgbCurvesSpec
+import com.example.data.model.RigBone
 import com.example.data.model.SmoothReverseConfig
 import com.example.data.model.SmoothReverseRole
 import com.example.data.model.SpeedCurvePoint
@@ -58,6 +64,7 @@ import com.example.data.repository.PresetRepository
 import com.example.domain.ffx.FfxParser
 import com.example.domain.video.ExportConfig
 import com.example.domain.video.ExportUiState
+import com.example.domain.video.ProxyEffectPreviewCache
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoEffectsEngine
 import com.example.domain.video.VideoExportManager
@@ -76,7 +83,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 
 enum class AutosaveStatus {
@@ -183,11 +194,38 @@ class StudioViewModel(
     private val _projectResolution = MutableStateFlow("1080p")
     val projectResolution: StateFlow<String> = _projectResolution.asStateFlow()
 
-    private val _projectFps = MutableStateFlow(30)
+    private val _projectFps = MutableStateFlow(60)
     val projectFps: StateFlow<Int> = _projectFps.asStateFlow()
+
+    private val _customCanvasWidth = MutableStateFlow(1080)
+    val customCanvasWidth: StateFlow<Int> = _customCanvasWidth.asStateFlow()
+
+    private val _customCanvasHeight = MutableStateFlow(1920)
+    val customCanvasHeight: StateFlow<Int> = _customCanvasHeight.asStateFlow()
 
     private val _canvasFitMode = MutableStateFlow(CanvasFitMode.FIT)
     val canvasFitMode: StateFlow<CanvasFitMode> = _canvasFitMode.asStateFlow()
+
+    private val _layoutGlitchNonce = MutableStateFlow(0)
+    val layoutGlitchNonce: StateFlow<Int> = _layoutGlitchNonce.asStateFlow()
+
+    private val _selectedBoneId = MutableStateFlow<String?>(null)
+    val selectedBoneId: StateFlow<String?> = _selectedBoneId.asStateFlow()
+
+    private val _isDrawingBoneMode = MutableStateFlow(false)
+    val isDrawingBoneMode: StateFlow<Boolean> = _isDrawingBoneMode.asStateFlow()
+
+    private val _previewCatalogEffect = MutableStateFlow<CatalogEffectSpec?>(null)
+    val previewCatalogEffect: StateFlow<CatalogEffectSpec?> = _previewCatalogEffect.asStateFlow()
+
+    private val _previewQuality = MutableStateFlow(PreviewQuality.AUTO)
+    val previewQuality: StateFlow<PreviewQuality> = _previewQuality.asStateFlow()
+
+    private val _autoDroppedTo360p = MutableStateFlow(false)
+    val autoDroppedTo360p: StateFlow<Boolean> = _autoDroppedTo360p.asStateFlow()
+
+    val cachedProxyUris: StateFlow<Map<String, String>> = ProxyEffectPreviewCache.cachedProxyUris
+    val isProxyCaching: StateFlow<Boolean> = ProxyEffectPreviewCache.isCaching
 
     private val _playheadMs = MutableStateFlow(0L)
     val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
@@ -236,6 +274,41 @@ class StudioViewModel(
     fun clearStatusMessage() { _statusMessage.value = null }
     fun postStatusMessage(message: String) { _statusMessage.value = message }
     fun toggleBypass() { _bypassEffects.value = !_bypassEffects.value }
+
+    fun setPreviewQuality(quality: PreviewQuality) {
+        _previewQuality.value = quality
+        _autoDroppedTo360p.value = false
+        ProxyEffectPreviewCache.invalidateAll()
+        scheduleAutosave()
+        _statusMessage.value = "Preview Quality: ${quality.label} (${quality.targetHeight}p ${quality.targetFps}fps)"
+    }
+
+    fun cyclePreviewQuality() {
+        val entries = PreviewQuality.entries
+        val next = entries[(entries.indexOf(_previewQuality.value) + 1) % entries.size]
+        setPreviewQuality(next)
+    }
+
+    fun reportPreviewFrameDrop() {
+        if (_previewQuality.value == PreviewQuality.AUTO && !_autoDroppedTo360p.value) {
+            _autoDroppedTo360p.value = true
+            ProxyEffectPreviewCache.invalidateAll()
+            _statusMessage.value = "Frame-drop guard: stepped preview to 360p for smooth playback"
+        }
+    }
+
+    fun scheduleProxyCacheRefresh(context: Context) {
+        val (h, fps) = _previewQuality.value.effectiveProxySpec(_autoDroppedTo360p.value)
+        ProxyEffectPreviewCache.schedulePreRenderForTimeline(
+            context = context,
+            snapshot = _snapshot.value,
+            fallbackSourceUri = _selectedVideo.value?.uri,
+            bypassEffects = _bypassEffects.value,
+            proxyHeight = h,
+            proxyFps = fps,
+        )
+    }
+
     fun updateTimelineZoom(zoom: Float) {
         _timelineZoom.value = zoom.coerceIn(0.45f, 3.8f)
         scheduleAutosave()
@@ -299,10 +372,18 @@ class StudioViewModel(
         _projectTitle.value = title.trim().ifBlank { "LUNA Project ${recentProjects.value.size + 1}" }
         _aspectPreset.value = aspect
         _projectResolution.value = resolutionLabel
-        _projectFps.value = fps
+        _projectFps.value = fps.coerceIn(1, 120)
+        _customCanvasWidth.value = 1080
+        _customCanvasHeight.value = 1920
         _canvasFitMode.value = CanvasFitMode.FIT
         _timelineZoom.value = 1.0f
         _bypassEffects.value = false
+        _previewQuality.value = PreviewQuality.AUTO
+        _autoDroppedTo360p.value = false
+        ProxyEffectPreviewCache.invalidateAll()
+        _selectedBoneId.value = null
+        _isDrawingBoneMode.value = false
+        _previewCatalogEffect.value = null
         clearAllTrackSelections()
         _selectedVideo.value = null
         _filmstripThumbnails.value = emptyList()
@@ -411,9 +492,17 @@ class StudioViewModel(
         _projectTitle.value = state.title
         _aspectPreset.value = state.aspectPreset
         _projectResolution.value = state.resolutionLabel
-        _projectFps.value = state.fps
+        _projectFps.value = state.fps.coerceIn(1, 120)
+        _customCanvasWidth.value = state.customWidth.coerceIn(240, 4320)
+        _customCanvasHeight.value = state.customHeight.coerceIn(240, 4320)
         _canvasFitMode.value = state.canvasFitMode
         _timelineZoom.value = state.timelineZoom.coerceIn(0.45f, 3.8f)
+        _previewQuality.value = state.previewQuality
+        _autoDroppedTo360p.value = false
+        ProxyEffectPreviewCache.invalidateAll()
+        _selectedBoneId.value = state.snapshot.bones.firstOrNull()?.id
+        _isDrawingBoneMode.value = false
+        _previewCatalogEffect.value = null
         clearAllTrackSelections()
         undoStack.clear()
         redoStack.clear()
@@ -750,6 +839,40 @@ class StudioViewModel(
         saveProjectImmediately()
     }
 
+    private fun snapTimelineMsIfEnabled(candidateMs: Long, ignoreId: String?, durationMs: Long = 0L): Long {
+        val snap = _snapshot.value
+        if (!snap.magneticSnapping) return candidateMs.coerceAtLeast(0L)
+        val targets = buildList {
+            add(0L)
+            add(_playheadMs.value)
+            snap.clips.filter { it.id != ignoreId }.forEach { c ->
+                add(c.timelineStartMs)
+                add(c.timelineStartMs + c.timelineDurationMs())
+            }
+            snap.textTracks.filter { it.id != ignoreId }.forEach { t -> add(t.startMs); add(t.endMs) }
+            snap.overlays.filter { it.id != ignoreId }.forEach { o -> add(o.startMs); add(o.endMs) }
+            snap.audioTracks.filter { it.id != ignoreId }.forEach { a -> add(a.startMs); add(a.endMs) }
+        }
+        val thresh = 140L
+        var best = candidateMs.coerceAtLeast(0L)
+        var bestDist = Long.MAX_VALUE
+        targets.forEach { target ->
+            val dStart = abs(candidateMs - target)
+            if (dStart < thresh && dStart < bestDist) {
+                bestDist = dStart
+                best = target
+            }
+            if (durationMs > 0L) {
+                val dEnd = abs((candidateMs + durationMs) - target)
+                if (dEnd < thresh && dEnd < bestDist) {
+                    bestDist = dEnd
+                    best = (target - durationMs).coerceAtLeast(0L)
+                }
+            }
+        }
+        return best.coerceAtLeast(0L)
+    }
+
     fun moveVideoClip(clipId: String, deltaMs: Long) {
         if (deltaMs == 0L) return
         val snap = _snapshot.value
@@ -759,7 +882,11 @@ class StudioViewModel(
             s.copy(
                 clips = s.clips.map { clip ->
                     if (clip.id != clipId) clip
-                    else clip.copy(timelineStartMs = (clip.timelineStartMs + deltaMs).coerceAtLeast(0L))
+                    else {
+                        val raw = (clip.timelineStartMs + deltaMs).coerceAtLeast(0L)
+                        val snapped = snapTimelineMsIfEnabled(raw, clipId, clip.timelineDurationMs())
+                        clip.copy(timelineStartMs = snapped)
+                    }
                 }
             )
         }
@@ -773,7 +900,8 @@ class StudioViewModel(
                     if (ov.id != overlayId) ov
                     else {
                         val dur = (ov.endMs - ov.startMs).coerceAtLeast(300L)
-                        val newStart = (ov.startMs + deltaMs).coerceAtLeast(0L)
+                        val rawStart = (ov.startMs + deltaMs).coerceAtLeast(0L)
+                        val newStart = snapTimelineMsIfEnabled(rawStart, overlayId, dur)
                         ov.copy(startMs = newStart, endMs = newStart + dur)
                     }
                 }
@@ -789,7 +917,8 @@ class StudioViewModel(
                     if (fx.id != effectId) fx
                     else {
                         val dur = (fx.endMs - fx.startMs).coerceAtLeast(300L)
-                        val newStart = (fx.startMs + deltaMs).coerceAtLeast(0L)
+                        val rawStart = (fx.startMs + deltaMs).coerceAtLeast(0L)
+                        val newStart = snapTimelineMsIfEnabled(rawStart, effectId, dur)
                         fx.copy(startMs = newStart, endMs = newStart + dur)
                     }
                 }
@@ -805,7 +934,8 @@ class StudioViewModel(
                     if (tx.id != textId) tx
                     else {
                         val dur = (tx.endMs - tx.startMs).coerceAtLeast(300L)
-                        val newStart = (tx.startMs + deltaMs).coerceAtLeast(0L)
+                        val rawStart = (tx.startMs + deltaMs).coerceAtLeast(0L)
+                        val newStart = snapTimelineMsIfEnabled(rawStart, textId, dur)
                         tx.copy(startMs = newStart, endMs = newStart + dur)
                     }
                 }
@@ -823,7 +953,8 @@ class StudioViewModel(
                     if (au.id != audioId) au
                     else {
                         val dur = (au.endMs - au.startMs).coerceAtLeast(300L)
-                        val newStart = (au.startMs + deltaMs).coerceAtLeast(0L)
+                        val rawStart = (au.startMs + deltaMs).coerceAtLeast(0L)
+                        val newStart = snapTimelineMsIfEnabled(rawStart, audioId, dur)
                         au.copy(startMs = newStart, endMs = newStart + dur)
                     }
                 }
@@ -1602,7 +1733,15 @@ class StudioViewModel(
                         } ?: clip.keyframes.firstOrNull { abs(it.timeMs - local) < 140L }
                         when {
                             nearKf != null -> clip.copy(
-                                transform = clip.transform.copy(mirrorHorizontal = transform.mirrorHorizontal),
+                                transform = clip.transform.copy(
+                                    mirrorHorizontal = transform.mirrorHorizontal,
+                                    flipVertical = transform.flipVertical,
+                                    pivotX = transform.pivotX,
+                                    pivotY = transform.pivotY,
+                                    scaleXLinked = transform.scaleXLinked,
+                                    scaleXPercent = transform.scaleXPercent,
+                                    scaleYPercent = transform.scaleYPercent,
+                                ),
                                 keyframes = clip.keyframes.map { kf ->
                                     if (kf.id == nearKf.id) kf.copy(
                                         posX = transform.posX,
@@ -1624,7 +1763,15 @@ class StudioViewModel(
                                 )
                                 _selectedKeyframeId.value = created.id
                                 clip.copy(
-                                    transform = clip.transform.copy(mirrorHorizontal = transform.mirrorHorizontal),
+                                    transform = clip.transform.copy(
+                                        mirrorHorizontal = transform.mirrorHorizontal,
+                                        flipVertical = transform.flipVertical,
+                                        pivotX = transform.pivotX,
+                                        pivotY = transform.pivotY,
+                                        scaleXLinked = transform.scaleXLinked,
+                                        scaleXPercent = transform.scaleXPercent,
+                                        scaleYPercent = transform.scaleYPercent,
+                                    ),
                                     keyframes = (clip.keyframes + created).sortedBy { it.timeMs },
                                 )
                             }
@@ -1638,6 +1785,14 @@ class StudioViewModel(
             )
         }
     }
+
+    fun effectiveCanvasRatio(): Float =
+        if (_aspectPreset.value == AspectPreset.CUSTOM) {
+            (_customCanvasWidth.value.coerceAtLeast(240).toFloat() / _customCanvasHeight.value.coerceAtLeast(240).toFloat())
+                .coerceIn(0.35f, 3.0f)
+        } else {
+            _aspectPreset.value.ratio
+        }
 
     fun fillSelectedClipCanvas() {
         val selOverlay = _selectedOverlayId.value?.let { oid -> _snapshot.value.overlays.firstOrNull { it.id == oid } }
@@ -1662,9 +1817,9 @@ class StudioViewModel(
         val eval = evaluatedClipTransform(clip)
         val meta = _selectedVideo.value
         val fillZoom = fillCanvasZoomPercent(
-            videoWidth = meta?.width ?: 1920,
-            videoHeight = meta?.height ?: 1080,
-            canvasRatio = _aspectPreset.value.ratio,
+            videoWidth = meta?.width ?: clip.width,
+            videoHeight = meta?.height ?: clip.height,
+            canvasRatio = effectiveCanvasRatio(),
             rotationDeg = eval.rotateDeg + clip.crop.rotateDeg,
         )
         updateSelectedClipTransform(
@@ -1717,12 +1872,11 @@ class StudioViewModel(
             baseAdjust = clip.adjust,
             baseFilterIntensity = _snapshot.value.filterIntensity,
         )
-        return TransformSettings(
+        return clip.transform.copy(
             posX = eval.posX,
             posY = eval.posY,
             zoomPercent = eval.zoomPercent,
             rotateDeg = eval.rotateDeg,
-            mirrorHorizontal = clip.transform.mirrorHorizontal,
         )
     }
 
@@ -2126,10 +2280,10 @@ class StudioViewModel(
     }
 
     fun applyCapCutTimeslice(
-        amount: Float = 100f,
-        speed: Float = 100f,
+        amount: Float = 35f,
+        speed: Float = 60f,
         rotateDeg: Float = 15f,
-        stretchDurationSec: Float = 0.4f,
+        stretchDurationSec: Float = 0.40f,
         previewEnabled: Boolean = true,
     ) {
         val snap = _snapshot.value
@@ -2142,22 +2296,22 @@ class StudioViewModel(
         val playhead = _playheadMs.value
         val safeAmount = amount.coerceIn(0f, 100f)
         val safeSpeed = speed.coerceIn(0f, 100f)
-        val safeRotate = rotateDeg.coerceIn(0f, 360f)
+        val safeRotate = rotateDeg.coerceIn(-20f, 20f)
         val safeStretchDur = stretchDurationSec.coerceIn(0.3f, 0.5f)
-        val effectLayerId = UUID.randomUUID().toString()
 
         var selectedClip1Id = activeClip.id
         var splitThumbnailUpdate: Pair<String, List<ImageBitmap>>? = null
         var secondSplitThumbUpdate: Pair<String, List<ImageBitmap>>? = null
+        var affectedPartnerId: String? = null
 
         mutate { s ->
-            // Clean any prior CapCut Timeslice effect/transition artifacts first
+            // Clean any legacy CapCut Timeslice effect/transition artifacts — zero FX1 track & zero duplicate clips!
             val oldCapCutLayerIds = s.clips.mapNotNull { it.timeslice.capcutEffectLayerId }.toSet()
             val oldCapCutTransClipIds = s.clips.mapNotNull { it.timeslice.capcutTransitionAfterClipId }.toSet()
             var workingClips = s.clips.map { c ->
                 if (c.timeslice.isCapCutModeActive()) c.copy(timeslice = TimesliceSettings()) else c
             }
-            var workingEffects = s.effectLayers.filterNot { it.id in oldCapCutLayerIds }
+            val workingEffects = s.effectLayers.filterNot { it.id in oldCapCutLayerIds }
             var workingTransitions = s.transitions.filterNot { it.afterClipId in oldCapCutTransClipIds }
 
             var trackSpans = computeTrackSpans(workingClips, trackIdx)
@@ -2165,7 +2319,8 @@ class StudioViewModel(
                 return@mutate s
             }
 
-            // Step 5: If only 1 clip on track, auto-split at playhead (or midpoint if at edges)
+            // If only 1 clip on track, auto-split at playhead cleanly (or midpoint if at edges)
+            var autoSplitPartnerId: String? = null
             if (trackSpans.size == 1) {
                 val onlySpan = trackSpans.first()
                 val onlyClip = onlySpan.clip
@@ -2190,6 +2345,7 @@ class StudioViewModel(
                     )
                     val firstDur = first.timelineDurationMs()
                     val secondId = UUID.randomUUID().toString()
+                    autoSplitPartnerId = secondId
                     val second = onlyClip.copy(
                         id = secondId,
                         timelineStartMs = onlySpan.startMs + firstDur,
@@ -2224,33 +2380,10 @@ class StudioViewModel(
 
             val span1 = trackSpans[pairIdx]
             val span2 = trackSpans.getOrNull(pairIdx + 1)
-            val cutMs = span1.endMs
             selectedClip1Id = span1.clip.id
+            affectedPartnerId = span2?.clip?.id
 
-            // Step 1-3: Auto-apply Delay Glitch spanning END of Clip 1 + START of Clip 2, Object = All Videos (V1+V2)
-            val fxStart = if (span2 != null) {
-                (cutMs - 650L).coerceAtLeast(span1.startMs)
-            } else {
-                span1.startMs
-            }
-            val fxEnd = if (span2 != null) {
-                (cutMs + 650L).coerceAtMost(span2.endMs)
-            } else {
-                span1.endMs
-            }
-            val delayGlitchLayer = VideoEffectLayer(
-                id = effectLayerId,
-                type = CapCutEffectType.DELAY_GLITCH,
-                intensity = (safeAmount / 100f).coerceIn(0f, 1f),
-                startMs = fxStart,
-                endMs = fxEnd.coerceAtLeast(fxStart + 250L),
-                applyToAllVideos = true,
-                speed = safeSpeed,
-                rotateDeg = safeRotate,
-            )
-            workingEffects = workingEffects + delayGlitchLayer
-
-            // Step 4: Auto-add Stretch Left transition between Clip 1 and Clip 2
+            // Attach smooth Stretch Left transition cleanly at cut boundary
             if (span2 != null) {
                 workingTransitions = workingTransitions.filterNot { it.afterClipId == span1.clip.id } +
                     TransitionSpec(
@@ -2269,8 +2402,9 @@ class StudioViewModel(
                 capcutRotateDeg = safeRotate,
                 capcutStretchDurationSec = safeStretchDur,
                 capcutApplyToAllVideos = true,
-                capcutEffectLayerId = effectLayerId,
+                capcutEffectLayerId = null, // No FX1 track created
                 capcutTransitionAfterClipId = if (span2 != null) span1.clip.id else null,
+                capcutAutoSplitPartnerId = autoSplitPartnerId,
             )
             val finalClips = workingClips.map { c ->
                 if (c.id == span1.clip.id) c.copy(timeslice = tsSettings) else c
@@ -2289,8 +2423,10 @@ class StudioViewModel(
         secondSplitThumbUpdate?.let { (id, thumbs) ->
             _clipThumbnails.value = _clipThumbnails.value + (id to thumbs)
         }
+        ProxyEffectPreviewCache.invalidateClip(selectedClip1Id)
+        affectedPartnerId?.let { ProxyEffectPreviewCache.invalidateClip(it) }
         _selectedClipId.value = selectedClip1Id
-        _statusMessage.value = "Applied CapCut Timeslice (Delay Glitch + Stretch Left)"
+        _statusMessage.value = "Applied LUNA Cut Timeslice (0.8s Ghost + Stretch Left)"
         saveProjectImmediately()
     }
 
@@ -2308,6 +2444,7 @@ class StudioViewModel(
             previewEnabled = true,
             capcutEffectLayerId = null,
             capcutTransitionAfterClipId = null,
+            capcutAutoSplitPartnerId = null,
         )
         mutate { s ->
             s.copy(
@@ -2318,50 +2455,50 @@ class StudioViewModel(
                 transitions = if (oldTrClipId != null) s.transitions.filterNot { it.afterClipId == oldTrClipId } else s.transitions,
             )
         }
+        ProxyEffectPreviewCache.invalidateClip(target.id)
         _selectedClipId.value = target.id
-        _statusMessage.value = "Applied Time Slice (Node Mode) to ${target.displayName}"
+        _statusMessage.value = "Applied Time Slice (LUNA Node) to ${target.displayName}"
         saveProjectImmediately()
     }
 
     fun updateTimesliceSettings(settings: TimesliceSettings, commitHistory: Boolean = false) {
         val target = activeClipAtPlayhead()
         if (_snapshot.value.isVideoTrackLocked(target.trackIndex)) return
+        val clamped = if (settings.isCapCutModeActive()) {
+            settings.copy(
+                capcutAmount = settings.capcutAmount.coerceIn(0f, 100f),
+                capcutSpeed = settings.capcutSpeed.coerceIn(0f, 100f),
+                capcutRotateDeg = settings.capcutRotateDeg.coerceIn(-20f, 20f),
+                capcutStretchDurationSec = settings.capcutStretchDurationSec.coerceIn(0.3f, 0.5f),
+                capcutEffectLayerId = null,
+            )
+        } else settings
+
         mutate(pushHistory = commitHistory) { s ->
             val updatedClips = s.clips.map { c ->
-                if (c.id == target.id) c.copy(timeslice = settings) else c
+                if (c.id == target.id) c.copy(timeslice = clamped) else c
             }
-            if (settings.isCapCutModeActive()) {
-                val fxId = settings.capcutEffectLayerId
-                val trClipId = settings.capcutTransitionAfterClipId
-                val updatedFx = if (fxId != null) {
-                    s.effectLayers.map { fx ->
-                        if (fx.id == fxId) {
-                            fx.copy(
-                                intensity = (settings.capcutAmount / 100f).coerceIn(0f, 1f),
-                                speed = settings.capcutSpeed.coerceIn(0f, 100f),
-                                rotateDeg = settings.capcutRotateDeg.coerceIn(0f, 360f),
-                                applyToAllVideos = settings.capcutApplyToAllVideos,
-                            )
-                        } else fx
-                    }
-                } else s.effectLayers
-
+            if (clamped.isCapCutModeActive()) {
+                val trClipId = clamped.capcutTransitionAfterClipId
                 val updatedTr = if (trClipId != null) {
                     s.transitions.map { tr ->
                         if (tr.afterClipId == trClipId) {
-                            tr.copy(durationSec = settings.capcutStretchDurationSec.coerceIn(0.3f, 0.5f))
+                            tr.copy(durationSec = clamped.clampedCapCutStretchSec())
                         } else tr
                     }
                 } else s.transitions
 
                 s.copy(
                     clips = updatedClips,
-                    effectLayers = updatedFx,
                     transitions = updatedTr,
                 )
             } else {
                 s.copy(clips = updatedClips)
             }
+        }
+        if (commitHistory) {
+            ProxyEffectPreviewCache.invalidateClip(target.id)
+            clamped.capcutAutoSplitPartnerId?.let { ProxyEffectPreviewCache.invalidateClip(it) }
         }
     }
 
@@ -2374,19 +2511,65 @@ class StudioViewModel(
     }
 
     fun removeTimeslice() {
-        val target = activeClipAtPlayhead()
+        val snap = _snapshot.value
+        val selected = _selectedClipId.value?.let { id -> snap.clips.firstOrNull { it.id == id && it.timeslice.enabled } }
+        val active = activeClipAtPlayhead()
+        val target = selected ?: if (active.timeslice.enabled) active else snap.clips.firstOrNull { it.timeslice.enabled } ?: active
         val fxId = target.timeslice.capcutEffectLayerId
         val trClipId = target.timeslice.capcutTransitionAfterClipId
+        val partnerId = target.timeslice.capcutAutoSplitPartnerId
+        var restoredThumbs: Pair<String, List<ImageBitmap>>? = null
+
         mutate { s ->
-            s.copy(
-                clips = s.clips.map { c ->
+            val partner = partnerId?.let { pid -> s.clips.firstOrNull { it.id == pid } }
+            val canMergePartner = partner != null &&
+                partner.trackIndex == target.trackIndex &&
+                partner.sourceUriString == target.sourceUriString &&
+                partner.isReversed == target.isReversed &&
+                kotlin.math.abs(partner.trimStartMs - target.trimEndMs) <= 40L
+
+            val mergedClips = if (canMergePartner && partner != null) {
+                val targetDur = target.timelineDurationMs()
+                val mergedKeyframes = (target.keyframes + partner.keyframes.map { it.copy(timeMs = it.timeMs + targetDur) })
+                    .distinctBy { it.timeMs }
+                val mergedVolKfs = (target.volumeKeyframes + partner.volumeKeyframes.map { it.copy(timeMs = it.timeMs + targetDur) })
+                    .distinctBy { it.timeMs }
+                val t1 = _clipThumbnails.value[target.id].orEmpty()
+                val t2 = _clipThumbnails.value[partner.id].orEmpty()
+                if (t1.isNotEmpty() || t2.isNotEmpty()) {
+                    restoredThumbs = target.id to (t1 + t2)
+                }
+                s.clips.mapNotNull { c ->
+                    when (c.id) {
+                        target.id -> c.copy(
+                            trimEndMs = partner.trimEndMs,
+                            keyframes = mergedKeyframes,
+                            volumeKeyframes = mergedVolKfs,
+                            timeslice = TimesliceSettings(),
+                        )
+                        partner.id -> null
+                        else -> c
+                    }
+                }
+            } else {
+                s.clips.map { c ->
                     if (c.id == target.id) c.copy(timeslice = TimesliceSettings()) else c
-                },
+                }
+            }
+
+            s.copy(
+                clips = mergedClips,
                 effectLayers = if (fxId != null) s.effectLayers.filterNot { it.id == fxId } else s.effectLayers,
                 transitions = if (trClipId != null) s.transitions.filterNot { it.afterClipId == trClipId } else s.transitions,
             )
         }
-        _statusMessage.value = "Removed Timeslice from ${target.displayName}"
+        restoredThumbs?.let { (id, thumbs) ->
+            _clipThumbnails.value = _clipThumbnails.value + (id to thumbs)
+        }
+        ProxyEffectPreviewCache.invalidateClip(target.id)
+        partnerId?.let { ProxyEffectPreviewCache.invalidateClip(it) }
+        _selectedClipId.value = target.id
+        _statusMessage.value = "Removed Timeslice & restored clean clip"
         saveProjectImmediately()
     }
 
@@ -2398,31 +2581,35 @@ class StudioViewModel(
             return
         }
         val preset = if (ts.isCapCutModeActive()) {
+            val amt = ts.clampedCapCutAmount()
+            val spd = ts.clampedCapCutSpeed()
+            val rot = ts.clampedCapCutRotateDeg()
+            val stretch = ts.clampedCapCutStretchSec()
             FfxPreset(
-                name = "CapCut Timeslice Ghost",
-                fileName = "luna_capcut_timeslice.ffx",
+                name = "LUNA Cut Timeslice Ghost",
+                fileName = "luna_cut_timeslice.ffx",
                 category = PresetCategory.MOTION_SHAKE.label,
-                description = "CapCut Timeslice: Delay Glitch (Amount ${ts.capcutAmount.toInt()}, Speed ${ts.capcutSpeed.toInt()}, Rotate ${ts.capcutRotateDeg.toInt()}°) + Stretch Left ${String.format(java.util.Locale.US, "%.2fs", ts.capcutStretchDurationSec)}",
+                description = "LUNA Cut Timeslice: 3-Frame Ghost Trail (Amount ${amt.toInt()}, Speed ${spd.toInt()}, Rotate ${rot.toInt()}°) + Stretch Left ${String.format(java.util.Locale.US, "%.2fs", stretch)}",
                 sourceType = "studio_timeslice",
                 presetFormat = "FFX",
-                ffxVersion = "LUNA Timeslice v2",
-                effectModules = listOf("Delay Glitch", "Stretch Left", "All Videos V1+V2"),
-                tags = listOf("LUNA", "Timeslice", "CapCut Mode", "Ghost"),
-                rotationDegrees = ts.capcutRotateDeg.toDouble().coerceIn(-180.0, 180.0),
-                glowIntensity = 0.25,
-                shakeIntensity = (ts.capcutAmount / 100.0) * 0.2,
+                ffxVersion = "LUNA Timeslice v3",
+                effectModules = listOf("Ghost Trail", "Stretch Left", "All Videos V1+V2"),
+                tags = listOf("LUNA", "Timeslice", "LUNA Cut", "Ghost"),
+                rotationDegrees = rot.toDouble().coerceIn(-20.0, 20.0),
+                glowIntensity = 0.15,
+                shakeIntensity = (amt / 100.0) * 0.15,
             )
         } else {
             FfxPreset(
-                name = "Node Time Slice ${ts.clampedSliceCount()}x",
+                name = "LUNA Node Time Slice ${ts.clampedSliceCount()}x",
                 fileName = "luna_node_timeslice.ffx",
                 category = PresetCategory.MOTION_SHAKE.label,
-                description = "Node Time Slice: Count=${ts.clampedSliceCount()}, Angle=${ts.clampedAngleDeg().toInt()}°, Interval=${ts.clampedFrameInterval()}, Offset=${ts.clampedFrameOffset()}, Feather=${String.format(java.util.Locale.US, "%.2f", ts.clampedFeather())}, Animate=${ts.animate}",
+                description = "LUNA Node Time Slice: Count=${ts.clampedSliceCount()}, Angle=${ts.clampedAngleDeg().toInt()}°, Interval=${ts.clampedFrameInterval()}, Offset=${ts.clampedFrameOffset()}, Feather=${String.format(java.util.Locale.US, "%.2f", ts.clampedFeather())}, Animate=${ts.animate}",
                 sourceType = "studio_timeslice",
                 presetFormat = "FFX",
-                ffxVersion = "LUNA Timeslice v2",
-                effectModules = listOf("Time Slice", "Node Pro"),
-                tags = listOf("LUNA", "Timeslice", "Node Mode", "Viral"),
+                ffxVersion = "LUNA Timeslice v3",
+                effectModules = listOf("Time Slice", "LUNA Node"),
+                tags = listOf("LUNA", "Timeslice", "LUNA Node", "Viral"),
             )
         }
         viewModelScope.launch {
@@ -2918,15 +3105,24 @@ class StudioViewModel(
             return
         }
         val snap = _snapshot.value
-        _exportState.value = ExportUiState.Rendering(0, "Preparing Multi-Track Composition (${config.resolution.shortLabel} @ ${config.frameRate}fps)...")
+        val enrichedConfig = config.copy(
+            aspectPreset = _aspectPreset.value,
+            canvasFitMode = _canvasFitMode.value,
+            customWidth = _customCanvasWidth.value,
+            customHeight = _customCanvasHeight.value,
+        )
+        _exportState.value = ExportUiState.Rendering(
+            0,
+            "Preparing Multi-Track Composition (${enrichedConfig.resolution.shortLabel} @ ${enrichedConfig.frameRate}fps)...",
+        )
         exportManager.startCapCutExport(
             sourceVideoUri = video.uri,
             snapshot = snap,
             aspectPreset = _aspectPreset.value,
             canvasFitMode = _canvasFitMode.value,
-            config = config,
+            config = enrichedConfig,
             onProgress = { pct ->
-                _exportState.value = ExportUiState.Rendering(pct, "Exporting ${config.resolution.shortLabel} • ${config.frameRate}fps...")
+                _exportState.value = ExportUiState.Rendering(pct, "Exporting ${enrichedConfig.resolution.shortLabel} • ${enrichedConfig.frameRate}fps...")
             },
             onSuccess = { record, locationLabel ->
                 _exportState.value = ExportUiState.Success(record, locationLabel)
@@ -2937,6 +3133,493 @@ class StudioViewModel(
             },
             onError = { msg -> _exportState.value = ExportUiState.Error(msg) },
         )
+    }
+
+    // --- V3 Layout Switcher (Stealth LUNA Pro / LUNA Cut / LUNA Node / LUNA FX) ---
+    fun switchEditorLayout(mode: EditorLayoutMode, screenWidthDp: Float) {
+        if (mode == EditorLayoutMode.LUNA_FX && screenWidthDp < 600f) {
+            _statusMessage.value = "Needs a large screen"
+            return
+        }
+        if (_snapshot.value.editorLayoutMode == mode) return
+        _layoutGlitchNonce.value += 1
+        _isDrawingBoneMode.value = false
+        mutate(pushHistory = false) { it.copy(editorLayoutMode = mode) }
+        _statusMessage.value = "Switched to ${mode.displayName}"
+    }
+
+    // --- V3 Bones Rigging ---
+    fun toggleDrawBonesMode() {
+        _isDrawingBoneMode.value = !_isDrawingBoneMode.value
+    }
+
+    fun addBoneAtPreview(jointXNorm: Float, jointYNorm: Float) {
+        val snap = _snapshot.value
+        val parent = _selectedBoneId.value?.let { id -> snap.bones.firstOrNull { it.id == id } }
+        val activeTargetId = _selectedClipId.value ?: _selectedOverlayId.value ?: _selectedTextId.value ?: activeClipAtPlayhead().id
+        val newBone = RigBone(
+            name = "Bone ${snap.bones.size + 1}",
+            parentId = parent?.id,
+            jointX = jointXNorm.coerceIn(0.05f, 0.95f),
+            jointY = jointYNorm.coerceIn(0.05f, 0.95f),
+            lengthNorm = 0.20f,
+            spinDeg = 0f,
+            attachedItemId = parent?.attachedItemId ?: activeTargetId,
+        )
+        mutate { s -> s.copy(bones = s.bones + newBone) }
+        _selectedBoneId.value = newBone.id
+        _isDrawingBoneMode.value = false
+    }
+
+    fun createRootBone() {
+        val snap = _snapshot.value
+        val activeTargetId = _selectedClipId.value ?: _selectedOverlayId.value ?: _selectedTextId.value ?: activeClipAtPlayhead().id
+        val bone = RigBone(
+            name = "Bone ${snap.bones.size + 1}",
+            parentId = null,
+            jointX = 0.5f,
+            jointY = 0.5f,
+            lengthNorm = 0.22f,
+            spinDeg = 0f,
+            attachedItemId = activeTargetId,
+        )
+        mutate { s -> s.copy(bones = s.bones + bone) }
+        _selectedBoneId.value = bone.id
+    }
+
+    fun createChildBone() {
+        val snap = _snapshot.value
+        val parent = _selectedBoneId.value?.let { id -> snap.bones.firstOrNull { it.id == id } }
+            ?: snap.bones.lastOrNull()
+        val tip = parent?.tipPosition() ?: (0.5f to 0.5f)
+        val child = RigBone(
+            name = "Bone ${snap.bones.size + 1}",
+            parentId = parent?.id,
+            jointX = tip.first,
+            jointY = tip.second,
+            lengthNorm = 0.18f,
+            spinDeg = 0f,
+            attachedItemId = parent?.attachedItemId ?: activeClipAtPlayhead().id,
+        )
+        mutate { s -> s.copy(bones = s.bones + child) }
+        _selectedBoneId.value = child.id
+    }
+
+    fun selectBone(boneId: String?) {
+        _selectedBoneId.value = boneId
+    }
+
+    fun updateBone(bone: RigBone, commitHistory: Boolean = false) {
+        mutate(pushHistory = commitHistory) { s ->
+            s.copy(bones = s.bones.map { if (it.id == bone.id) bone else it })
+        }
+    }
+
+    fun deleteBone(boneId: String) {
+        mutate { s ->
+            s.copy(bones = s.bones.filterNot { it.id == boneId }.map { if (it.parentId == boneId) it.copy(parentId = null) else it })
+        }
+        if (_selectedBoneId.value == boneId) {
+            _selectedBoneId.value = _snapshot.value.bones.firstOrNull()?.id
+        }
+    }
+
+    fun attachBoneToSelected(boneId: String, itemId: String?) {
+        mutate { s ->
+            s.copy(bones = s.bones.map { if (it.id == boneId) it.copy(attachedItemId = itemId) else it })
+        }
+    }
+
+    // --- V3 Effects Browser & Chain ---
+    fun previewCatalogEffectSpec(spec: CatalogEffectSpec?) {
+        _previewCatalogEffect.value = spec
+    }
+
+    fun addEffectFromCatalog(spec: CatalogEffectSpec) {
+        if (spec.shaderKey == "time_slice") {
+            _previewCatalogEffect.value = null
+            applyNodeTimeslice()
+            return
+        }
+        val activeClip = activeClipAtPlayhead()
+        val span = clipSpans().firstOrNull { it.clip.id == activeClip.id }
+        val dur = totalTimelineDurationMs()
+        val t = _playheadMs.value
+        val startMs = span?.startMs ?: t.coerceIn(0L, (dur - 500L).coerceAtLeast(0L))
+        val endMs = span?.endMs ?: (startMs + 3_000L).coerceAtMost(dur).coerceAtLeast(startMs + 500L)
+        val layer = spec.createLayer(
+            startMs = startMs,
+            endMs = endMs,
+            applyToAllVideos = true,
+            targetClipId = activeClip.id,
+        )
+        mutate { s ->
+            val recent = (listOf(spec.shaderKey) + s.effectRecentIds).distinct().take(12)
+            val mine = (listOf(spec.shaderKey) + s.myEffectIds).distinct().take(16)
+            s.copy(
+                effectLayers = s.effectLayers + layer,
+                effectRecentIds = recent,
+                myEffectIds = mine,
+            )
+        }
+        _previewCatalogEffect.value = null
+        clearAllTrackSelections()
+        _selectedEffectId.value = layer.id
+        _statusMessage.value = "Added ${spec.name} to chain"
+    }
+
+    fun applyOrUpdateCutCatalogEffect(spec: CatalogEffectSpec) {
+        if (spec.shaderKey == "time_slice") {
+            applyNodeTimeslice()
+            return
+        }
+        val activeClip = activeClipAtPlayhead()
+        val span = clipSpans().firstOrNull { it.clip.id == activeClip.id }
+        val dur = totalTimelineDurationMs()
+        val t = _playheadMs.value
+        val targetFx = _snapshot.value.effectLayers.firstOrNull {
+            it.id == _selectedEffectId.value && it.resolvedShaderKey() == spec.shaderKey
+        } ?: _snapshot.value.effectLayers.lastOrNull {
+            it.resolvedShaderKey() == spec.shaderKey && t in it.startMs..it.endMs
+        }
+        if (targetFx != null) {
+            _selectedEffectId.value = targetFx.id
+            mutate { s ->
+                val recent = (listOf(spec.shaderKey) + s.effectRecentIds).distinct().take(12)
+                s.copy(effectRecentIds = recent)
+            }
+            return
+        }
+        val startMs = span?.startMs ?: t.coerceIn(0L, (dur - 500L).coerceAtLeast(0L))
+        val endMs = span?.endMs ?: (startMs + 3_000L).coerceAtMost(dur).coerceAtLeast(startMs + 500L)
+        val layer = spec.createLayer(
+            startMs = startMs,
+            endMs = endMs,
+            applyToAllVideos = true,
+            targetClipId = activeClip.id,
+        )
+        mutate { s ->
+            val recent = (listOf(spec.shaderKey) + s.effectRecentIds).distinct().take(12)
+            val mine = (listOf(spec.shaderKey) + s.myEffectIds).distinct().take(16)
+            s.copy(
+                effectLayers = s.effectLayers + layer,
+                effectRecentIds = recent,
+                myEffectIds = mine,
+            )
+        }
+        _selectedEffectId.value = layer.id
+    }
+
+    fun toggleEffectEnabled(effectId: String) {
+        mutate { s ->
+            s.copy(
+                effectLayers = s.effectLayers.map {
+                    if (it.id == effectId) it.copy(isEnabled = !it.isEnabled) else it
+                }
+            )
+        }
+    }
+
+    fun moveEffectOrder(effectId: String, delta: Int) {
+        mutate { s ->
+            val list = s.effectLayers.toMutableList()
+            val idx = list.indexOfFirst { it.id == effectId }
+            if (idx < 0) return@mutate s
+            val targetIdx = (idx + delta).coerceIn(0, list.lastIndex)
+            if (targetIdx == idx) return@mutate s
+            val item = list.removeAt(idx)
+            list.add(targetIdx, item)
+            s.copy(effectLayers = list)
+        }
+    }
+
+    fun updateEffectParams(
+        effectId: String,
+        intensity: Float,
+        p1: Float,
+        p2: Float,
+        p3: Float,
+        p4: Float,
+        commitHistory: Boolean = false,
+    ) {
+        mutate(pushHistory = commitHistory) { s ->
+            s.copy(
+                effectLayers = s.effectLayers.map { fx ->
+                    if (fx.id != effectId) fx
+                    else fx.copy(
+                        intensity = intensity.coerceIn(0f, 1f),
+                        param1 = p1.coerceIn(0f, 1f),
+                        param2 = p2.coerceIn(0f, 1f),
+                        param3 = p3.coerceIn(0f, 1f),
+                        param4 = p4.coerceIn(0f, 1f),
+                    )
+                }
+            )
+        }
+    }
+
+    fun resetEffectParams(effectId: String) {
+        val fx = _snapshot.value.effectLayers.firstOrNull { it.id == effectId } ?: return
+        val spec = LunaEffectsCatalog.resolveSpec(fx) ?: return
+        updateEffectParams(
+            effectId = effectId,
+            intensity = spec.defaultIntensity,
+            p1 = spec.param1Spec.toNormalized(spec.param1Spec.defaultValue),
+            p2 = spec.param2Spec?.let { it.toNormalized(it.defaultValue) } ?: 0.5f,
+            p3 = spec.param3Spec?.let { it.toNormalized(it.defaultValue) } ?: 0.5f,
+            p4 = spec.param4Spec?.let { it.toNormalized(it.defaultValue) } ?: 0.5f,
+            commitHistory = true,
+        )
+    }
+
+    fun toggleEffectFavorite(shaderKey: String) {
+        mutate(pushHistory = false) { s ->
+            val next = if (shaderKey in s.effectFavoriteIds) {
+                s.effectFavoriteIds - shaderKey
+            } else {
+                listOf(shaderKey) + s.effectFavoriteIds
+            }
+            s.copy(effectFavoriteIds = next)
+        }
+    }
+
+    // --- V3 Presets (Fit-to-Clip Keyframe Stretching, Folders, Multi-Import) ---
+    fun setFitPresetToClip(enabled: Boolean) {
+        mutate(pushHistory = false) { it.copy(fitPresetToClip = enabled) }
+    }
+
+    fun applyPresetWithFit(preset: FfxPreset) {
+        val activeClip = activeClipAtPlayhead()
+        val fit = _snapshot.value.fitPresetToClip
+        val generatedKfs = PresetKeyframeStretchHelper.buildClipKeyframes(
+            preset = preset,
+            targetClipDurationMs = activeClip.timelineDurationMs(),
+            fitToClip = fit,
+        )
+        mutate { s ->
+            val recents = if (preset.id.isNotBlank()) (listOf(preset.id) + s.presetRecentIds).distinct().take(16) else s.presetRecentIds
+            val updatedClips = if (generatedKfs.isNotEmpty() && !s.isVideoTrackLocked(activeClip.trackIndex)) {
+                s.clips.map { c ->
+                    if (c.id == activeClip.id) c.copy(keyframes = generatedKfs) else c
+                }
+            } else s.clips
+            s.copy(
+                activePreset = preset,
+                filterIntensity = 1.0f,
+                presetRecentIds = recents,
+                clips = updatedClips,
+            )
+        }
+        _bypassEffects.value = false
+        _statusMessage.value = if (generatedKfs.isNotEmpty() && fit) {
+            "Applied ${preset.name} (keyframes fit to clip)"
+        } else {
+            "Applied ${preset.name}"
+        }
+    }
+
+    fun setPresetFolder(preset: FfxPreset, folderName: String) {
+        val cleanFolder = folderName.trim().take(48).ifBlank { "General" }
+        val key = preset.id.ifBlank { preset.name }
+        mutate(pushHistory = false) { s ->
+            s.copy(presetFolderMap = s.presetFolderMap + (key to cleanFolder))
+        }
+        if (preset.id.isNotBlank()) {
+            viewModelScope.launch {
+                repository.updatePreset(preset.copy(folderName = cleanFolder))
+            }
+        }
+    }
+
+    fun importPresetsFromUris(context: Context, uris: List<Uri>, onImportedAndApplied: () -> Unit = {}) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val allParsed = withContext(Dispatchers.IO) {
+                uris.flatMap { uri ->
+                    val name = VideoExportManager.queryDisplayName(context, uri) ?: "imported_preset.ffx"
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    if (bytes.isEmpty()) emptyList() else FfxParser.parseMultipleFromBytes(name, bytes)
+                }
+            }
+            if (allParsed.isEmpty()) {
+                _statusMessage.value = "Could not read selected preset file(s)."
+                return@launch
+            }
+            var firstSaved: FfxPreset? = null
+            var count = 0
+            for (preset in allParsed) {
+                repository.createPreset(preset).onSuccess { newId ->
+                    val saved = preset.copy(id = newId)
+                    if (firstSaved == null) firstSaved = saved
+                    count++
+                }
+            }
+            firstSaved?.let { applyPresetWithFit(it) }
+            _statusMessage.value = "Imported $count LUNA preset(s)."
+            onImportedAndApplied()
+        }
+    }
+
+    // --- V3 3-Dot Menu, Composition Settings, Clip/Text Pro Props ---
+    fun applyCompositionSettings(
+        aspect: AspectPreset,
+        customW: Int,
+        customH: Int,
+        resolutionLabel: String,
+        fps: Int,
+        backgroundArgb: Long,
+    ) {
+        hasModifiedInSession = true
+        val safeW = customW.coerceIn(240, 4320)
+        val safeH = customH.coerceIn(240, 4320)
+        val safeFps = fps.coerceIn(1, 120)
+        _aspectPreset.value = aspect
+        _customCanvasWidth.value = safeW
+        _customCanvasHeight.value = safeH
+        _projectResolution.value = resolutionLabel
+        _projectFps.value = safeFps
+        mutate { s ->
+            s.copy(
+                canvasBackgroundArgb = backgroundArgb,
+                customCanvasWidth = safeW,
+                customCanvasHeight = safeH,
+            )
+        }
+        saveProjectImmediately()
+        _statusMessage.value = "Applied ${aspect.label} • $resolutionLabel • ${safeFps}fps"
+    }
+
+    fun flipSelectedHorizontal() {
+        val clip = activeClipAtPlayhead()
+        val next = clip.transform.copy(mirrorHorizontal = !clip.transform.mirrorHorizontal)
+        mutateClip(clip.id) { it.copy(transform = next) }
+    }
+
+    fun flipSelectedVertical() {
+        val clip = activeClipAtPlayhead()
+        val next = clip.transform.copy(flipVertical = !clip.transform.flipVertical)
+        mutateClip(clip.id) { it.copy(transform = next) }
+    }
+
+    fun applyCanvasFitToSelected(fitMode: CanvasFitMode) {
+        hasModifiedInSession = true
+        _canvasFitMode.value = fitMode
+        val clip = activeClipAtPlayhead()
+        when (fitMode) {
+            CanvasFitMode.FIT -> {
+                val cur = evaluatedClipTransform(clip)
+                updateSelectedClipTransform(cur.copy(posX = 0f, posY = 0f, zoomPercent = 100f), pushHistory = true)
+            }
+            CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> fillSelectedClipCanvas()
+            CanvasFitMode.STRETCH -> {
+                val cur = evaluatedClipTransform(clip)
+                updateSelectedClipTransform(cur.copy(posX = 0f, posY = 0f, zoomPercent = 100f), pushHistory = true)
+            }
+        }
+        scheduleAutosave()
+        _statusMessage.value = "${fitMode.label} to Composition Area"
+    }
+
+    fun toggleClippingMaskSelected() {
+        val clip = activeClipAtPlayhead()
+        val targetMaskOwner = if (clip.clippingMaskClipId != null) {
+            null
+        } else {
+            _snapshot.value.clips.firstOrNull { it.id != clip.id && it.trackIndex < clip.trackIndex }?.id
+                ?: _snapshot.value.clips.firstOrNull { it.id != clip.id }?.id
+        }
+        mutateClip(clip.id) { it.copy(clippingMaskClipId = targetMaskOwner) }
+        _statusMessage.value = if (targetMaskOwner != null) "Clipping mask enabled" else "Clipping mask removed"
+    }
+
+    fun toggleMagneticSnapping() {
+        val next = !_snapshot.value.magneticSnapping
+        mutate(pushHistory = false) { it.copy(magneticSnapping = next) }
+        _statusMessage.value = if (next) "Magnetic snapping ON" else "Magnetic snapping OFF"
+    }
+
+    fun preRenderPreviewCache(context: Context) {
+        viewModelScope.launch {
+            _statusMessage.value = "Pre-rendering 540p proxy cache..."
+            restoreProjectThumbnailsIfNeeded(context)
+            val (h, fps) = _previewQuality.value.effectiveProxySpec(_autoDroppedTo360p.value)
+            val rendered = ProxyEffectPreviewCache.preRenderAffectedClips(
+                context = context,
+                snapshot = _snapshot.value,
+                fallbackSourceUri = _selectedVideo.value?.uri,
+                bypassEffects = _bypassEffects.value,
+                proxyHeight = h,
+                proxyFps = fps,
+            )
+            _statusMessage.value = if (rendered > 0) {
+                "Pre-rendered $rendered section(s) to ${h}p/${fps}fps proxy cache"
+            } else {
+                "Proxy cache ready (${h}p ${fps}fps)"
+            }
+        }
+    }
+
+    fun writeProjectZipToUri(context: Context, destUri: Uri) {
+        viewModelScope.launch {
+            val snap = _snapshot.value
+            val state = PersistedProjectState(
+                projectId = _activeProjectId.value,
+                title = _projectTitle.value,
+                aspectPreset = _aspectPreset.value,
+                resolutionLabel = _projectResolution.value,
+                fps = _projectFps.value,
+                canvasFitMode = _canvasFitMode.value,
+                playheadMs = _playheadMs.value,
+                timelineZoom = _timelineZoom.value,
+                customWidth = _customCanvasWidth.value,
+                customHeight = _customCanvasHeight.value,
+                thumbnailPath = _activeProjectThumbnailPath.value,
+                previewQuality = _previewQuality.value,
+                snapshot = snap,
+            )
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = Json { prettyPrint = true; encodeDefaults = true }
+                    val projectJson = json.encodeToString(state)
+                    val presetDesc = FfxParser.serializeToFfxDescriptor(snap.activePreset)
+                    context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        ZipOutputStream(out).use { zos ->
+                            zos.putNextEntry(ZipEntry("luna_project.json"))
+                            zos.write(projectJson.toByteArray())
+                            zos.closeEntry()
+                            zos.putNextEntry(ZipEntry(snap.activePreset.fileName.ifBlank { "active_preset.ffx" }))
+                            zos.write(presetDesc.toByteArray())
+                            zos.closeEntry()
+                        }
+                    }
+                }
+            }
+            result.onSuccess {
+                _statusMessage.value = "Shared LUNA project bundle (.zip)"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to bundle project"
+            }
+        }
+    }
+
+    fun updateSelectedClipProProps(commitHistory: Boolean = false, updater: (VideoClipSegment) -> VideoClipSegment) {
+        val target = activeClipAtPlayhead()
+        if (_snapshot.value.isVideoTrackLocked(target.trackIndex)) return
+        mutate(pushHistory = commitHistory) { s ->
+            s.copy(clips = s.clips.map { if (it.id == target.id) updater(it) else it })
+        }
+    }
+
+    fun updateSelectedTextFontAndSize(fontName: String, fontSizeSp: Float) {
+        val textId = _selectedTextId.value ?: return
+        if (_snapshot.value.isTextTrackLocked()) return
+        mutate(pushHistory = false) { s ->
+            s.copy(
+                textTracks = s.textTracks.map { tx ->
+                    if (tx.id == textId) tx.copy(fontName = fontName, fontSizeSp = fontSizeSp.coerceIn(10f, 96f)) else tx
+                }
+            )
+        }
     }
 
     fun cancelExport() {
@@ -3010,6 +3693,10 @@ class StudioViewModel(
     }
 
     private suspend fun persistSnapshotNow() {
+        val syncedSnap = _snapshot.value.copy(
+            customCanvasWidth = _customCanvasWidth.value,
+            customCanvasHeight = _customCanvasHeight.value,
+        )
         val state = PersistedProjectState(
             projectId = _activeProjectId.value,
             title = _projectTitle.value,
@@ -3019,8 +3706,11 @@ class StudioViewModel(
             canvasFitMode = _canvasFitMode.value,
             playheadMs = _playheadMs.value,
             timelineZoom = _timelineZoom.value,
+            customWidth = _customCanvasWidth.value,
+            customHeight = _customCanvasHeight.value,
             thumbnailPath = _activeProjectThumbnailPath.value,
-            snapshot = _snapshot.value,
+            previewQuality = _previewQuality.value,
+            snapshot = syncedSnap,
         )
         repository.saveProjectState(state)
         _autosaveStatus.value = AutosaveStatus.SAVED

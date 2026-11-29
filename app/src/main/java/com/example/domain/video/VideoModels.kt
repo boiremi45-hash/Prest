@@ -1,6 +1,8 @@
 package com.example.domain.video
 
 import android.net.Uri
+import com.example.data.model.AspectPreset
+import com.example.data.model.CanvasFitMode
 import com.example.data.model.ExportRecord
 
 sealed interface UiState<out T> {
@@ -32,13 +34,17 @@ enum class ExportCodec(val label: String, val mimeType: String) {
 }
 
 data class ExportConfig(
-    val fileName: String = "LUNA_CapCut_Render",
+    val fileName: String = "LUNA_Render",
     val resolution: ExportResolution = ExportResolution.FHD_1080P,
-    val frameRate: Int = 30,
+    val frameRate: Int = 60,
     val opticalFlow: Boolean = false,
     val codec: ExportCodec = ExportCodec.H264,
     val bitrateMbps: Int = 24,
     val removeAudio: Boolean = false,
+    val aspectPreset: AspectPreset = AspectPreset.RATIO_9_16,
+    val canvasFitMode: CanvasFitMode = CanvasFitMode.FIT,
+    val customWidth: Int = 1080,
+    val customHeight: Int = 1920,
 )
 
 sealed interface ExportUiState {

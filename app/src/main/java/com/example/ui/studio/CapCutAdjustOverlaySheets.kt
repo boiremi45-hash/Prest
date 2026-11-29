@@ -568,6 +568,65 @@ fun TextCaptionsToolSheet(
                 ) { Text(if (selectedText != null) "Apply" else "Add") }
             }
             if (selectedText != null) {
+                // 6 bundled LUNA fonts picker
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    com.example.ui.theme.LunaBundledFonts.forEach { fontLabel ->
+                        val isFontSel = selectedText.fontName == fontLabel
+                        FilterChip(
+                            selected = isFontSel,
+                            onClick = { onUpdateText(selectedText.copy(fontName = fontLabel)) },
+                            label = {
+                                Text(
+                                    text = fontLabel,
+                                    fontFamily = com.example.ui.theme.lunaFontFamilyFor(fontLabel),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = LunaMintContainer,
+                                selectedLabelColor = LunaMint,
+                            ),
+                        )
+                    }
+                }
+                // Font size slider + -/+ steppers
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("Size", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateText(selectedText.copy(fontSizeSp = (selectedText.fontSizeSp - 2f).coerceIn(10f, 96f)))
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        modifier = Modifier.size(30.dp).testTag("text_size_minus"),
+                    ) { Text("-", style = MaterialTheme.typography.labelLarge) }
+                    Slider(
+                        value = selectedText.fontSizeSp.coerceIn(10f, 96f),
+                        onValueChange = { sz -> onUpdateText(selectedText.copy(fontSizeSp = sz.coerceIn(10f, 96f))) },
+                        valueRange = 10f..96f,
+                        modifier = Modifier.weight(1f).testTag("text_size_slider"),
+                        colors = SliderDefaults.colors(thumbColor = CyberCyan, activeTrackColor = CyberCyan),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateText(selectedText.copy(fontSizeSp = (selectedText.fontSizeSp + 2f).coerceIn(10f, 96f)))
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        modifier = Modifier.size(30.dp).testTag("text_size_plus"),
+                    ) { Text("+", style = MaterialTheme.typography.labelLarge) }
+                    Text(
+                        text = "${selectedText.fontSizeSp.roundToInt()}sp",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -763,7 +822,13 @@ fun AspectBackgroundToolSheet(
     Column(modifier = Modifier.fillMaxWidth().background(ObsidianSurface).navigationBarsPadding().padding(bottom = 14.dp)) {
         SheetHeader(title = if (isAspectMode) "Aspect Ratio" else "Canvas Background", onClose = onClose)
         if (isAspectMode) {
-            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 AspectPreset.entries.forEach { ratio ->
                     FilterChip(
                         selected = aspectPreset == ratio,

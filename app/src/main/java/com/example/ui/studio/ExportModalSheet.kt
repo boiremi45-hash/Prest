@@ -93,6 +93,11 @@ fun ExportModalSheet(
     timelineDurationMs: Long,
     preset: FfxPreset,
     exportState: ExportUiState,
+    aspectPreset: com.example.data.model.AspectPreset = com.example.data.model.AspectPreset.RATIO_16_9,
+    projectResolution: String = "1080p",
+    projectFps: Int = 60,
+    customWidth: Int = 1080,
+    customHeight: Int = 1920,
     onStartExport: (ExportConfig) -> Unit,
     onCancelExport: () -> Unit,
     onSaveCopyAs: (ExportRecord) -> Unit,
@@ -106,15 +111,24 @@ fun ExportModalSheet(
     }
 
     var fileName by remember(defaultBaseName) { mutableStateOf(defaultBaseName) }
-    var resIdx by remember { mutableIntStateOf(2) } // default 1080p
-    var fpsIdx by remember { mutableIntStateOf(2) } // default 30fps
+    var resIdx by remember(projectResolution) {
+        mutableIntStateOf(
+            when {
+                projectResolution.contains("4K", ignoreCase = true) -> 4
+                projectResolution.contains("2K", ignoreCase = true) -> 3
+                projectResolution.contains("720") -> 1
+                projectResolution.contains("480") -> 0
+                else -> 2
+            }
+        )
+    }
+    var frameRate by remember(projectFps) { mutableIntStateOf(projectFps.coerceIn(1, 120)) }
     var opticalFlow by remember { mutableStateOf(false) }
     var codec by remember { mutableStateOf(ExportCodec.H264) }
     var bitrateMbps by remember { mutableIntStateOf(24) }
     var removeAudio by remember { mutableStateOf(false) }
 
     val resolution = RESOLUTIONS[resIdx.coerceIn(0, RESOLUTIONS.lastIndex)]
-    val frameRate = FRAME_RATES[fpsIdx.coerceIn(0, FRAME_RATES.lastIndex)]
     val estimatedMb = remember(timelineDurationMs, resolution, frameRate, bitrateMbps) {
         val sec = (timelineDurationMs / 1000.0).coerceAtLeast(1.0)
         val scaleRes = when (resolution) {
@@ -295,29 +309,38 @@ fun ExportModalSheet(
                     }
                 }
 
-                // Frame Rate Stepped Slider (24 / 25 / 30 / 50 / 60)
+                // Frame Rate 1-120fps slider (default 60fps) + quick chips
                 Column {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Frame rate", style = MaterialTheme.typography.titleSmall, color = Color.White)
                         Text("${frameRate}fps", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = CyberCyan)
                     }
                     Slider(
-                        value = fpsIdx.toFloat(),
-                        onValueChange = { fpsIdx = it.roundToInt().coerceIn(0, FRAME_RATES.lastIndex) },
-                        valueRange = 0f..(FRAME_RATES.lastIndex.toFloat()),
-                        steps = FRAME_RATES.size - 2,
+                        value = frameRate.toFloat(),
+                        onValueChange = { frameRate = it.roundToInt().coerceIn(1, 120) },
+                        valueRange = 1f..120f,
                         colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = CyberCyan),
                     )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        FRAME_RATES.forEachIndexed { idx, f ->
-                            Text(
-                                text = "$f",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (idx == fpsIdx) CyberCyan else TextSecondary,
+                        listOf(24, 30, 50, 60, 120).forEach { f ->
+                            FilterChip(
+                                selected = frameRate == f,
+                                onClick = { frameRate = f },
+                                label = { Text("${f}", style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = LunaMintContainer, selectedLabelColor = LunaMint),
                             )
                         }
                     }
                 }
+                Text(
+                    text = if (aspectPreset == com.example.data.model.AspectPreset.CUSTOM) {
+                        "Composition: Custom ${customWidth}×${customHeight} • ${resolution.shortLabel} @ ${frameRate}fps"
+                    } else {
+                        "Composition: ${aspectPreset.label} • ${resolution.shortLabel} @ ${frameRate}fps"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
 
                 // Optical flow + Bitrate slider
                 Row(
@@ -385,6 +408,9 @@ fun ExportModalSheet(
                                 codec = codec,
                                 bitrateMbps = bitrateMbps,
                                 removeAudio = removeAudio,
+                                aspectPreset = aspectPreset,
+                                customWidth = customWidth,
+                                customHeight = customHeight,
                             )
                         )
                     },

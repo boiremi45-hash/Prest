@@ -160,6 +160,8 @@ class PresetRepository(
             canvasFitMode = fitMode,
             playheadMs = entity.playheadMs,
             timelineZoom = entity.timelineZoom,
+            customWidth = snapshot.customCanvasWidth.coerceIn(240, 4320),
+            customHeight = snapshot.customCanvasHeight.coerceIn(240, 4320),
             thumbnailPath = entity.thumbnailPath,
             snapshot = snapshot,
         )
@@ -312,20 +314,34 @@ class PresetRepository(
 
     suspend fun seedStarterPackIfEmpty(): Result<Int> {
         return try {
-            if (presetDao.count() > 0) {
-                return Result.success(0)
-            }
             val now = System.currentTimeMillis()
-            val starters = starterFfxPresets().mapIndexed { idx, preset ->
-                val id = preset.id.ifBlank { UUID.randomUUID().toString() }
-                preset.clamped().toEntity(
-                    resolvedId = id,
-                    createdAt = now - (idx * 1000L),
-                    updatedAt = now - (idx * 1000L),
-                )
+            val allStarters = starterFfxPresets()
+            val existing = presetDao.count()
+            if (existing == 0) {
+                val entities = allStarters.mapIndexed { idx, preset ->
+                    val id = preset.id.ifBlank { UUID.randomUUID().toString() }
+                    preset.clamped().toEntity(
+                        resolvedId = id,
+                        createdAt = now - (idx * 1000L),
+                        updatedAt = now - (idx * 1000L),
+                    )
+                }
+                presetDao.insertAll(entities)
+                return Result.success(entities.size)
             }
-            presetDao.insertAll(starters)
-            Result.success(starters.size)
+            // Ensure new V3 starter presets are available for upgraded users
+            val missingV3 = allStarters.filter { it.id.startsWith("luna_starter_") && presetDao.getById(it.id) == null }
+            if (missingV3.isNotEmpty()) {
+                val entities = missingV3.mapIndexed { idx, preset ->
+                    preset.clamped().toEntity(
+                        resolvedId = preset.id,
+                        createdAt = now - (idx * 1000L),
+                        updatedAt = now - (idx * 1000L),
+                    )
+                }
+                presetDao.insertAll(entities)
+            }
+            Result.success(missingV3.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -371,12 +387,108 @@ class PresetRepository(
     companion object {
         fun starterFfxPresets(): List<FfxPreset> = listOf(
             FfxPreset(
+                id = "luna_starter_viral_cc",
+                name = "Viral CC",
+                fileName = "Viral_CC.ffx",
+                category = PresetCategory.COLOR_GRADE.label,
+                description = "Punchy viral color grade with crisp sharpen amp, vivid saturation, and smooth zoom curve.",
+                sourceType = "studio",
+                ffxVersion = "LUNA Preset v2",
+                effectModules = listOf("LUNA Sharpen", "Color Grade", "Transform Keyframes"),
+                tags = listOf("viral", "cc", "sharpen", "color"),
+                isFavorite = true,
+                exposure = 0.08,
+                contrast = 0.36,
+                saturation = 22.0,
+                temperature = 0.10,
+                glowIntensity = 0.18,
+                zoomPulse = 0.25,
+                folderName = "Viral Edits",
+                keyframesJson = """[{"position01":0.0,"easing":"EASE_OUT","zoomPercent":118.0,"opacity":1.0},{"position01":1.0,"easing":"EASE","zoomPercent":100.0,"opacity":1.0}]""",
+                rawHeaderSnippet = "LUNA..VIRAL_CC..Sharpen..ColorGrade",
+            ),
+            FfxPreset(
+                id = "luna_starter_cinematic_looks",
+                name = "Cinematic Looks",
+                fileName = "Cinematic_Looks.ffx",
+                category = PresetCategory.COLOR_GRADE.label,
+                description = "Rich multi-stop gradient color wash with halation shadows and letterbox cinema polish.",
+                sourceType = "studio",
+                ffxVersion = "LUNA Preset v2",
+                effectModules = listOf("Gradient Looks", "Curve Split-Tone", "Vignette"),
+                tags = listOf("cinematic", "looks", "gradient"),
+                isFavorite = true,
+                exposure = 0.04,
+                contrast = 0.30,
+                saturation = 12.0,
+                temperature = 0.18,
+                tint = -0.10,
+                vignetteIntensity = 0.35,
+                glowIntensity = 0.22,
+                letterboxRatio = 0.12,
+                folderName = "Cinema Looks",
+                rawHeaderSnippet = "LUNA..CINEMATIC_LOOKS..Gradient..Vignette",
+            ),
+            FfxPreset(
+                id = "luna_starter_viral_timeslice",
+                name = "Viral Timeslice",
+                fileName = "Viral_Timeslice.ffx",
+                category = PresetCategory.MOTION_SHAKE.label,
+                description = "Frozen-time 5-slice trail preset with rhythmic punch zoom keyframes stretched to clip length.",
+                sourceType = "studio",
+                ffxVersion = "LUNA Preset v2",
+                effectModules = listOf("Time Slice (5)", "Kinetic Zoom", "RGB Split"),
+                tags = listOf("timeslice", "viral", "node"),
+                isFavorite = true,
+                contrast = 0.24,
+                saturation = 16.0,
+                zoomPulse = 0.40,
+                folderName = "Viral Edits",
+                keyframesJson = """[{"position01":0.0,"easing":"EASE_IN","zoomPercent":100.0,"opacity":1.0},{"position01":0.45,"easing":"EASE_OUT","zoomPercent":128.0,"opacity":1.0},{"position01":1.0,"easing":"EASE","zoomPercent":108.0,"opacity":1.0}]""",
+                rawHeaderSnippet = "LUNA..VIRAL_TIMESLICE..TimeSlice..5Slices",
+            ),
+            FfxPreset(
+                id = "luna_starter_viral_ghost",
+                name = "Viral Ghost",
+                fileName = "Viral_Ghost.ffx",
+                category = PresetCategory.MOTION_SHAKE.label,
+                description = "Echo trailing ghost preset with smooth exposure pop and dynamic beat curve.",
+                sourceType = "studio",
+                ffxVersion = "LUNA Preset v2",
+                effectModules = listOf("Delay Glitch", "Echo Trail", "Exposure Pop"),
+                tags = listOf("ghost", "viral", "echo", "cut"),
+                exposure = 0.10,
+                contrast = 0.22,
+                glowIntensity = 0.35,
+                shakeIntensity = 0.22,
+                zoomPulse = 0.35,
+                folderName = "Viral Edits",
+                keyframesJson = """[{"position01":0.0,"easing":"EASE_OUT","zoomPercent":122.0,"opacity":0.92},{"position01":1.0,"easing":"LINEAR","zoomPercent":100.0,"opacity":1.0}]""",
+                rawHeaderSnippet = "LUNA..VIRAL_GHOST..DelayGlitch..GhostTrail",
+            ),
+            FfxPreset(
+                id = "luna_starter_neon_outline",
+                name = "Neon Outline",
+                fileName = "Neon_Outline.ffx",
+                category = PresetCategory.GLOW_OPTICS.label,
+                description = "Luminous neon contour outline with deep dark backdrop contrast and edge glow.",
+                sourceType = "studio",
+                ffxVersion = "LUNA Preset v2",
+                effectModules = listOf("Neon Outline", "Optical Glow", "Chromatic Boost"),
+                tags = listOf("neon", "outline", "glow", "stylize"),
+                contrast = 0.40,
+                saturation = 28.0,
+                glowIntensity = 0.62,
+                folderName = "Stylize & Glow",
+                rawHeaderSnippet = "LUNA..NEON_OUTLINE..Strength50..Bg0",
+            ),
+            FfxPreset(
                 name = "Teal & Orange Blockbuster",
                 fileName = "Teal_Orange_Blockbuster.ffx",
                 category = PresetCategory.COLOR_GRADE.label,
-                description = "High-contrast Hollywood split-tone with warm highlights, cyan shadows, subtle vignette, and 2.39:1 anamorphic letterbox.",
+                description = "High-contrast split-tone with warm highlights, cyan shadows, subtle vignette, and 2.39:1 anamorphic letterbox.",
                 sourceType = "studio",
-                ffxVersion = "AE 2024 (RIFX)",
+                ffxVersion = "LUNA Preset v2 (RIFX)",
                 effectModules = listOf("ADBE Lumetri", "ADBE CurvesCustom", "ADBE Vignette"),
                 tags = listOf("cinema", "teal-orange", "letterbox"),
                 isFavorite = true,
@@ -388,6 +500,7 @@ class PresetRepository(
                 vignetteIntensity = 0.38,
                 glowIntensity = 0.12,
                 letterboxRatio = 0.12,
+                folderName = "Cinema Looks",
                 rawHeaderSnippet = "RIFX..FFX..ADBE Lumetri Color..ADBE CurvesCustom..ADBE Vignette",
             ),
             FfxPreset(
@@ -396,7 +509,7 @@ class PresetRepository(
                 category = PresetCategory.GLOW_OPTICS.label,
                 description = "Dreamy optical highlight bloom and warm specular roll-off inspired by 35mm cinema glass.",
                 sourceType = "studio",
-                ffxVersion = "AE 2024 (RIFX)",
+                ffxVersion = "LUNA Preset v2 (RIFX)",
                 effectModules = listOf("ADBE Glow2", "ADBE Exposure2", "ADBE Color Balance (HLS)"),
                 tags = listOf("bloom", "halation", "dreamy"),
                 exposure = 0.12,
@@ -406,6 +519,7 @@ class PresetRepository(
                 glowIntensity = 0.68,
                 vignetteIntensity = 0.24,
                 grainAmount = 0.14,
+                folderName = "Stylize & Glow",
                 rawHeaderSnippet = "RIFX..FFX..ADBE Glow2..ADBE Exposure2..ADBE Color Balance (HLS)",
             ),
             FfxPreset(
@@ -414,7 +528,7 @@ class PresetRepository(
                 category = PresetCategory.MOTION_SHAKE.label,
                 description = "Rhythmic keyframed scale push-in with subtle handheld camera wiggle and punchy contrast for music edits & reels.",
                 sourceType = "studio",
-                ffxVersion = "AE 2024 (RIFX)",
+                ffxVersion = "LUNA Preset v2 (RIFX)",
                 effectModules = listOf("ADBE Transform", "ADBE Motion Tile", "ADBE Brightness & Contrast 2"),
                 tags = listOf("amv", "reels", "zoom", "wiggle"),
                 contrast = 0.26,
@@ -422,6 +536,8 @@ class PresetRepository(
                 zoomPulse = 0.55,
                 shakeIntensity = 0.35,
                 speedMultiplier = 1.05,
+                folderName = "Viral Edits",
+                keyframesJson = """[{"position01":0.0,"easing":"EASE_OUT","zoomPercent":100.0,"opacity":1.0},{"position01":0.5,"easing":"EASE_IN","zoomPercent":132.0,"opacity":1.0},{"position01":1.0,"easing":"EASE","zoomPercent":100.0,"opacity":1.0}]""",
                 rawHeaderSnippet = "RIFX..FFX..ADBE Transform..ADBE Motion Tile..Wiggle(4,12)",
             ),
             FfxPreset(
@@ -430,7 +546,7 @@ class PresetRepository(
                 category = PresetCategory.FILM_RETRO.label,
                 description = "Organic 16mm grain texture with muted greens, rich shadow density, and warm vintage skin response.",
                 sourceType = "studio",
-                ffxVersion = "AE 2023 (RIFX)",
+                ffxVersion = "LUNA Preset v2 (RIFX)",
                 effectModules = listOf("ADBE Add Grain", "ADBE Hue/Saturation", "ADBE Vignette"),
                 tags = listOf("film", "16mm", "vintage"),
                 exposure = -0.04,
@@ -441,6 +557,7 @@ class PresetRepository(
                 tint = 0.08,
                 vignetteIntensity = 0.45,
                 grainAmount = 0.58,
+                folderName = "Cinema Looks",
                 rawHeaderSnippet = "RIFX..FFX..ADBE Add Grain..ADBE Hue/Saturation..ADBE Vignette",
             ),
             FfxPreset(
@@ -449,7 +566,7 @@ class PresetRepository(
                 category = PresetCategory.GLOW_OPTICS.label,
                 description = "Electric magenta-cyan night grade with strong specular bloom and crisp edge contrast for night street footage.",
                 sourceType = "studio",
-                ffxVersion = "AE 2024 (RIFX)",
+                ffxVersion = "LUNA Preset v2 (RIFX)",
                 effectModules = listOf("ADBE Hue/Saturation", "ADBE Glow2", "ADBE Tint"),
                 tags = listOf("cyberpunk", "neon", "night"),
                 contrast = 0.42,
@@ -459,6 +576,7 @@ class PresetRepository(
                 tint = 0.34,
                 glowIntensity = 0.52,
                 vignetteIntensity = 0.30,
+                folderName = "Stylize & Glow",
                 rawHeaderSnippet = "RIFX..FFX..ADBE Hue/Saturation..ADBE Glow2..ADBE Tint",
             ),
             FfxPreset(
@@ -467,7 +585,7 @@ class PresetRepository(
                 category = PresetCategory.TRANSFORM.label,
                 description = "Smooth 0.65x time-stretch preset paired with clean daylight exposure lift and subtle vignette.",
                 sourceType = "studio",
-                ffxVersion = "AE 2024 (RIFX)",
+                ffxVersion = "LUNA Preset v2 (RIFX)",
                 effectModules = listOf("ADBE Timewarp", "ADBE Exposure2"),
                 tags = listOf("slowmo", "speed", "clean"),
                 exposure = 0.08,
@@ -475,6 +593,7 @@ class PresetRepository(
                 saturation = 6.0,
                 vignetteIntensity = 0.15,
                 speedMultiplier = 0.65,
+                folderName = "Viral Edits",
                 rawHeaderSnippet = "RIFX..FFX..ADBE Timewarp..ADBE Exposure2",
             ),
         )
