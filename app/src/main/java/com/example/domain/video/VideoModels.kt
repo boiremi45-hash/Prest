@@ -50,6 +50,10 @@ data class ExportConfig(
 sealed interface ExportUiState {
     data object Idle : ExportUiState
     data class Rendering(val progressPercent: Int, val stageLabel: String) : ExportUiState
-    data class Success(val record: ExportRecord, val savedLocationLabel: String) : ExportUiState
+    data class Success(
+        val record: ExportRecord,
+        val savedLocationLabel: String,
+        val warningMessage: String? = null,
+    ) : ExportUiState
     data class Error(val message: String) : ExportUiState
 }

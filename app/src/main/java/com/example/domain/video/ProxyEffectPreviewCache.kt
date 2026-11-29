@@ -188,9 +188,12 @@ object ProxyEffectPreviewCache {
         }
         overlappingEffects.forEach { fx ->
             sb.append("fx:").append(fx.resolvedShaderKey()).append(':')
+                .append(fx.isEnabled).append(':')
+                .append(fx.applyToAllVideos).append(':')
                 .append((fx.startMs - spanStartMs).coerceAtLeast(0L)).append(':')
                 .append((fx.endMs - spanStartMs).coerceAtMost(clip.timelineDurationMs())).append(':')
-                .append(fx.intensity).append(':').append(fx.speed).append(':').append(fx.rotateDeg).append('|')
+                .append(fx.intensity).append(':').append(fx.speed).append(':').append(fx.rotateDeg).append(':')
+                .append(fx.param1).append(':').append(fx.param2).append(':').append(fx.param3).append(':').append(fx.param4).append('|')
         }
         localTransitions.forEach { tr ->
             sb.append("tr:").append(tr.type.name).append(':')
@@ -397,6 +400,7 @@ object ProxyEffectPreviewCache {
         tempFile: File,
         proxyHeight: Int,
         proxyFps: Int,
+        forceRemoveAudio: Boolean = false,
     ): Boolean = suspendCancellableCoroutine { cont ->
         val mediaBuilder = MediaItem.Builder().setUri(clipUri)
         val trimStart = clip.effectiveTrimStartMs()
@@ -411,13 +415,30 @@ object ProxyEffectPreviewCache {
             )
         }
 
+        val srcW = clip.width.coerceAtLeast(240)
+        val srcH = clip.height.coerceAtLeast(240)
+        val clipRatio = (srcW.toFloat() / srcH.toFloat()).coerceIn(0.35f, 3.0f)
+        val proxyAspect = when {
+            kotlin.math.abs(clipRatio - 16f / 9f) < 0.12f -> AspectPreset.RATIO_16_9
+            kotlin.math.abs(clipRatio - 1f) < 0.12f -> AspectPreset.RATIO_1_1
+            kotlin.math.abs(clipRatio - 9f / 16f) < 0.12f -> AspectPreset.RATIO_9_16
+            else -> AspectPreset.CUSTOM
+        }
+        val (evenProxyW, evenProxyH) = VideoEffectsEngine.computeEvenExportDimensions(
+            targetShortOrHeight = proxyHeight,
+            aspectRatio = clipRatio,
+            clipWidth = srcW,
+            clipHeight = srcH,
+        )
         val proxyConfig = ExportConfig(
             fileName = "proxy",
             resolution = ExportResolution.SD_480P,
             frameRate = proxyFps,
             bitrateMbps = 4,
-            aspectPreset = AspectPreset.RATIO_9_16,
+            aspectPreset = proxyAspect,
             canvasFitMode = CanvasFitMode.FIT,
+            customWidth = evenProxyW,
+            customHeight = evenProxyH,
         )
 
         val effects = VideoEffectsEngine.buildExportEffectsForClip(
@@ -436,12 +457,17 @@ object ProxyEffectPreviewCache {
             bones = snapshot.bones,
             includeClipTransformInGl = false,
             includeOverlaysAndTexts = false,
-            overrideTargetHeight = proxyHeight,
+            overrideTargetHeight = evenProxyH,
         )
+
+        val shouldRemoveAudio = forceRemoveAudio ||
+            clip.isMuted ||
+            (clip.isReversed && !clip.reverseAudio) ||
+            !VideoExportManager.hasAudioTrack(context, clipUri)
 
         val editedItem = EditedMediaItem.Builder(mediaBuilder.build())
             .setEffects(androidx.media3.transformer.Effects(emptyList(), effects.videoEffects))
-            .setRemoveAudio(false)
+            .setRemoveAudio(shouldRemoveAudio)
             .build()
 
         mainHandler.post {
@@ -456,31 +482,43 @@ object ProxyEffectPreviewCache {
                     )
                     .setEnableFallback(true)
                     .build()
-                val listener = object : Transformer.Listener {
-                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                        if (cont.isActive) cont.resume(true)
-                    }
+                fun startWith(item: EditedMediaItem, allowAudioRetry: Boolean) {
+                    val listener = object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (cont.isActive) cont.resume(true)
+                        }
 
-                    override fun onError(
-                        composition: Composition,
-                        exportResult: ExportResult,
-                        exportException: ExportException,
-                    ) {
-                        Log.w(TAG, "Proxy Transformer error: ${exportException.errorCodeName}", exportException)
-                        if (cont.isActive) cont.resume(false)
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            Log.w(TAG, "Proxy Transformer error (allowAudioRetry=$allowAudioRetry): ${exportException.errorCodeName}", exportException)
+                            if (allowAudioRetry && cont.isActive) {
+                                runCatching { if (tempFile.exists()) tempFile.delete() }
+                                val videoOnlyItem = EditedMediaItem.Builder(mediaBuilder.build())
+                                    .setEffects(androidx.media3.transformer.Effects(emptyList(), effects.videoEffects))
+                                    .setRemoveAudio(true)
+                                    .build()
+                                startWith(videoOnlyItem, allowAudioRetry = false)
+                            } else if (cont.isActive) {
+                                cont.resume(false)
+                            }
+                        }
                     }
+                    val transformer = Transformer.Builder(context)
+                        .setLooper(Looper.getMainLooper())
+                        .setEncoderFactory(encoderFactory)
+                        .setVideoMimeType("video/avc")
+                        .addListener(listener)
+                        .build()
+                    activeTransformer = transformer
+                    transformer.start(item, tempFile.absolutePath)
                 }
-                val transformer = Transformer.Builder(context)
-                    .setLooper(Looper.getMainLooper())
-                    .setEncoderFactory(encoderFactory)
-                    .setVideoMimeType("video/avc")
-                    .addListener(listener)
-                    .build()
-                activeTransformer = transformer
                 cont.invokeOnCancellation {
-                    mainHandler.post { runCatching { activeTransformer.cancel() } }
+                    mainHandler.post { runCatching { activeTransformer?.cancel() } }
                 }
-                transformer.start(editedItem, tempFile.absolutePath)
+                startWith(editedItem, allowAudioRetry = !shouldRemoveAudio)
             } catch (e: Throwable) {
                 Log.w(TAG, "Failed starting proxy Transformer: ${e.message}")
                 if (cont.isActive) cont.resume(false)

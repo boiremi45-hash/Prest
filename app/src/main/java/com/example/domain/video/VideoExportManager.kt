@@ -65,9 +65,11 @@ class VideoExportManager(private val context: Context) {
         onProgress: (Int) -> Unit,
         onSuccess: (ExportRecord, savedLocationLabel: String) -> Unit,
         onError: (String) -> Unit,
+        onWarning: (String) -> Unit = {},
     ) {
         cancelExport()
         exportCancelled = false
+        ExportEffectWarningTracker.reset()
 
         val visibleClips = snapshot.clips.filter { !snapshot.isVideoTrackHidden(it.trackIndex) }
         val activeVisibleClips = visibleClips.ifEmpty { snapshot.clips }
@@ -92,6 +94,7 @@ class VideoExportManager(private val context: Context) {
                 onProgress = onProgress,
                 onSuccess = onSuccess,
                 onError = onError,
+                onWarning = onWarning,
             )
             return
         }
@@ -222,6 +225,7 @@ class VideoExportManager(private val context: Context) {
                         onProgress = onProgress,
                         onSuccess = onSuccess,
                         onError = onError,
+                        onWarning = onWarning,
                     )
                 }
             } catch (e: Exception) {
@@ -244,6 +248,7 @@ class VideoExportManager(private val context: Context) {
         onProgress: (Int) -> Unit,
         onSuccess: (ExportRecord, savedLocationLabel: String) -> Unit,
         onError: (String) -> Unit,
+        onWarning: (String) -> Unit = {},
         retriedVideoOnly: Boolean = false,
     ) {
         val safeBase = config.fileName
@@ -501,6 +506,7 @@ class VideoExportManager(private val context: Context) {
                         exportResult = exportResult,
                         onSuccess = onSuccess,
                         onError = onError,
+                        onWarning = onWarning,
                     )
                 }
 
@@ -517,8 +523,8 @@ class VideoExportManager(private val context: Context) {
                     stopProgressPolling()
                     activeTransformer = null
                     tempFile.delete()
-                    if (!retriedVideoOnly && !config.removeAudio && !exportCancelled) {
-                        Log.w(TAG, "Retrying export as video-only H.264 MP4 after muxer/audio failure")
+                    if (!retriedVideoOnly && !exportCancelled) {
+                        Log.w(TAG, "Retrying export with safe video-only H.264 MP4 fallback after encoder/muxer failure")
                         launchTransformerComposition(
                             sourceVideoUri = sourceVideoUri,
                             snapshot = snapshot,
@@ -529,6 +535,7 @@ class VideoExportManager(private val context: Context) {
                             onProgress = onProgress,
                             onSuccess = onSuccess,
                             onError = onError,
+                            onWarning = onWarning,
                             retriedVideoOnly = true,
                         )
                         return
@@ -665,6 +672,7 @@ class VideoExportManager(private val context: Context) {
         exportResult: ExportResult,
         onSuccess: (ExportRecord, String) -> Unit,
         onError: (String) -> Unit,
+        onWarning: (String) -> Unit = {},
     ) {
         Thread {
             try {
@@ -717,7 +725,11 @@ class VideoExportManager(private val context: Context) {
                     durationMs = durationMs,
                     localUriString = localUri.toString(),
                 )
-                mainHandler.post { onSuccess(record, locationLabel) }
+                val warning = ExportEffectWarningTracker.drainWarnings()
+                mainHandler.post {
+                    if (!warning.isNullOrBlank()) onWarning(warning)
+                    onSuccess(record, locationLabel)
+                }
             } catch (e: Exception) {
                 mainHandler.post {
                     onError("Rendered video could not be saved locally: ${e.localizedMessage}")

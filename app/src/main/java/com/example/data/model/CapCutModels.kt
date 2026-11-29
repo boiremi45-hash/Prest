@@ -1026,12 +1026,12 @@ data class TimesliceSettings(
     val enabled: Boolean = false,
     val mode: TimesliceMode = TimesliceMode.NODE,
     val previewEnabled: Boolean = true,
-    // Node Mode ("Time Slice") exact defaults: 5 slices, 0 deg angle, 2 frame interval, 25 frame offset, 0.50 feather
+    // Node Mode ("Time Slice") exact defaults: 5 slices, 0 deg angle, 2 frame interval, 25 frame offset, 0.10 feather
     val sliceCount: Int = 5,                   // 1 .. 10
     val sliceAngleDeg: Float = 0f,             // 0 .. 360 (0 = vertical, 90 = horizontal)
     val frameInterval: Int = 2,                // 0 .. 10 frames between slices
     val frameOffset: Int = 25,                 // 0 .. 100 starting offset in frames
-    val sliceFeather: Float = 0.50f,           // 0.00 .. 1.00 soft blend edge
+    val sliceFeather: Float = 0.10f,           // 0.00 .. 1.00 (0 = sharp edges, default 0.10)
     val animate: Boolean = false,              // OFF = static slices, ON = Frame Offset increases over time
     // LUNA Cut Mode ("Easy / Ghost") parameters — strictly clamped & locked defaults
     val capcutAmount: Float = 35f,             // 0 .. 100 (default 35)
@@ -1103,7 +1103,7 @@ data class TimesliceSettings(
                 sliceAngleDeg = 0f,
                 frameInterval = 2,
                 frameOffset = 25,
-                sliceFeather = 0.50f,
+                sliceFeather = 0.10f,
                 animate = animate,
             )
     }

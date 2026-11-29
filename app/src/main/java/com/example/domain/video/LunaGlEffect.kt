@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.opengl.GLES20
-import androidx.media3.common.VideoFrameProcessingException
+import android.util.Log
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -23,6 +23,29 @@ import com.example.data.model.TransformSettings
 import com.example.data.model.TransitionType
 import com.example.data.model.VideoEffectLayer
 import kotlin.math.abs
+
+object ExportEffectWarningTracker {
+    private val skippedEffects = linkedSetOf<String>()
+
+    @Synchronized
+    fun reset() {
+        skippedEffects.clear()
+    }
+
+    @Synchronized
+    fun recordSkippedEffect(name: String) {
+        val clean = name.trim().ifBlank { "Effect" }
+        skippedEffects.add(clean)
+    }
+
+    @Synchronized
+    fun drainWarnings(): String? {
+        if (skippedEffects.isEmpty()) return null
+        val summary = "Skipped ${skippedEffects.joinToString(", ")} on unsupported frame(s)."
+        skippedEffects.clear()
+        return summary
+    }
+}
 
 data class TimedTransitionWindow(
     val boundaryMs: Long,
@@ -105,11 +128,25 @@ private class LunaShaderProgram(
     private var ringTexH = 0
     private var copyFboId = 0
     private var lastPtsUs = Long.MIN_VALUE
+    private var frameCounter = 0
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth.coerceAtLeast(1)
         height = inputHeight.coerceAtLeast(1)
-        ensureRingBuffer(width, height)
+        runCatching { ensureRingBuffer(width, height) }
+        if (passthroughProgram == null) {
+            runCatching {
+                passthroughProgram = GlProgram(VERTEX_SHADER, PASSTHROUGH_FRAGMENT_SHADER).apply {
+                    setBufferAttribute(
+                        "aFramePosition",
+                        GlUtil.getNormalizedCoordinateBounds(),
+                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                    )
+                }
+            }.onFailure { e ->
+                Log.e("LunaGlEffect", "Passthrough program compile failed", e)
+            }
+        }
         if (glProgram == null) {
             try {
                 glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER).apply {
@@ -119,15 +156,10 @@ private class LunaShaderProgram(
                         GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
                     )
                 }
-                passthroughProgram = GlProgram(VERTEX_SHADER, PASSTHROUGH_FRAGMENT_SHADER).apply {
-                    setBufferAttribute(
-                        "aFramePosition",
-                        GlUtil.getNormalizedCoordinateBounds(),
-                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
-                    )
-                }
             } catch (e: Exception) {
-                throw VideoFrameProcessingException(e)
+                Log.e("LunaGlEffect", "Main effect shader compile failed; falling back to passthrough", e)
+                ExportEffectWarningTracker.recordSkippedEffect("Base Effect Shader")
+                glProgram = null
             }
         }
         return Size(width, height)
@@ -186,8 +218,25 @@ private class LunaShaderProgram(
         ringTexH = 0
     }
 
+    private fun drawPassthrough(inputTexId: Int) {
+        val copyProg = passthroughProgram ?: return
+        runCatching {
+            copyProg.use()
+            copyProg.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            copyProg.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }.onFailure { err ->
+            Log.e("LunaGlEffect", "Passthrough fallback draw error", err)
+        }
+    }
+
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-        val program = glProgram ?: return
+        frameCounter++
+        val program = glProgram
+        if (program == null) {
+            drawPassthrough(inputTexId)
+            return
+        }
         val params = paramsProvider()
         val timeMs = (presentationTimeUs / 1_000L).coerceAtLeast(0L)
         val tSec = (presentationTimeUs / 1_000_000.0f)
@@ -383,9 +432,22 @@ private class LunaShaderProgram(
                 for (i in 0 until 3) prevValid[i] = false
             }
 
-            GlUtil.checkGlError()
+            if (frameCounter % 30 == 0) {
+                if (!shouldWarmRing) {
+                    for (i in 0 until 3) prevValid[i] = false
+                }
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            }
+
+            val glErr = GLES20.glGetError()
+            if (glErr != GLES20.GL_NO_ERROR) {
+                Log.w("LunaGlEffect", "Cleared GL error 0x${Integer.toHexString(glErr)} on frame $frameCounter")
+            }
         } catch (e: Exception) {
-            throw VideoFrameProcessingException(e)
+            val failedLabel = activeFx?.name?.ifBlank { activeFx.type.label } ?: "Base Effect"
+            Log.e("LunaGlEffect", "Effect '$failedLabel' failed on frame $frameCounter; skipping for frame", e)
+            ExportEffectWarningTracker.recordSkippedEffect(failedLabel)
+            drawPassthrough(inputTexId)
         }
     }
 
@@ -393,28 +455,32 @@ private class LunaShaderProgram(
         val copyProg = passthroughProgram ?: return
         val savedFbo = IntArray(1)
         val savedViewport = IntArray(4)
-        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
-        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, savedViewport, 0)
+        runCatching {
+            GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, savedFbo, 0)
+            GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, savedViewport, 0)
 
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, copyFboId)
-        GLES20.glFramebufferTexture2D(
-            GLES20.GL_FRAMEBUFFER,
-            GLES20.GL_COLOR_ATTACHMENT0,
-            GLES20.GL_TEXTURE_2D,
-            prevTexIds[targetSlot],
-            0,
-        )
-        if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-            GLES20.glViewport(0, 0, width, height)
-            copyProg.use()
-            copyProg.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-            copyProg.bindAttributesAndUniforms()
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            prevValid[targetSlot] = true
-            ringWriteIdx = (targetSlot + 1) % 3
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, copyFboId)
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER,
+                GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D,
+                prevTexIds[targetSlot],
+                0,
+            )
+            if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                GLES20.glViewport(0, 0, width, height)
+                copyProg.use()
+                copyProg.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+                copyProg.bindAttributesAndUniforms()
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                prevValid[targetSlot] = true
+                ringWriteIdx = (targetSlot + 1) % 3
+            }
         }
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, savedFbo[0])
-        GLES20.glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+        runCatching {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, savedFbo[0])
+            GLES20.glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3])
+        }
     }
 
     override fun release() {
@@ -653,8 +719,9 @@ void main() {
         float ray = smoothstep(0.14, 0.0, sweep);
         color += vec3(0.65, 0.25, 1.0) * ray * fxI * 0.9;
     } else if (uEffectCode == 9) { // Retro Rays
-        float angle = atan(uv.y - 0.5, uv.x - 0.5);
-        float rays = pow(0.5 + 0.5 * sin(angle * 10.0 + uTimeSec * 2.5), 3.0);
+        vec2 rVec = uv - 0.5;
+        float angle = (length(rVec) > 0.0001) ? atan(rVec.y, rVec.x) : 0.0;
+        float rays = pow(max(0.5 + 0.5 * sin(angle * 10.0 + uTimeSec * 2.5), 0.0001), 3.0);
         vec3 shiftR = texture2D(uTexSampler, clamp(sampleUv + vec2(0.008 * fxI, 0.0), 0.001, 0.999)).rgb;
         color.r = shiftR.r;
         color += vec3(1.0, 0.52, 0.22) * rays * fxI * 0.45;
@@ -665,9 +732,10 @@ void main() {
         float dotMask = smoothstep(0.46, 0.24, length(local));
         color = mix(color, ledColor * dotMask * 1.2, fxI);
     } else if (uEffectCode == 11) { // Golden Ray
-        float dist = length(uv - vec2(0.5, 0.15));
+        vec2 gVec = uv - vec2(0.5, 0.15);
+        float dist = length(gVec);
         float sun = smoothstep(0.85, 0.0, dist);
-        float ang = atan(uv.y - 0.15, uv.x - 0.5);
+        float ang = (dist > 0.0001) ? atan(gVec.y, gVec.x) : 0.0;
         float beams = 0.5 + 0.5 * sin(ang * 14.0 - uTimeSec * 1.6);
         color += vec3(1.0, 0.80, 0.32) * (sun * 0.45 + beams * sun * 0.45) * fxI;
     } else if (uEffectCode == 12) { // Tracking Glitch RGB split
@@ -813,8 +881,8 @@ void main() {
             float a = hp.x * hp.x + (hp.y - sqrt(abs(hp.x)) * 0.65) * (hp.y - sqrt(abs(hp.x)) * 0.65);
             sdf = (a - 0.65) * 0.4;
         } else if (uMaskCode == 6) { // Star
-            float ang = atan(p.y, p.x);
             float rad = length(p);
+            float ang = (rad > 0.0001) ? atan(p.y, p.x) : 0.0;
             float starR = sc * (0.68 + 0.32 * cos(ang * 5.0));
             sdf = rad - starR;
         }

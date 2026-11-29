@@ -226,6 +226,19 @@ fun ExportModalSheet(
                             }
                         }
                         Text("${record.resolutionLabel} • ${record.codecLabel} • $sizeMb", style = MaterialTheme.typography.labelMedium, color = CyberCyan)
+                        if (!exportState.warningMessage.isNullOrBlank()) {
+                            Surface(
+                                color = Color(0xFF451A03),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    text = exportState.warningMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFCD34D),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {

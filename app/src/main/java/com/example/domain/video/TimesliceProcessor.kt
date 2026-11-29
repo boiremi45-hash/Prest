@@ -398,7 +398,7 @@ object TimesliceProcessor {
             val spanMs = (safeEndMs - safeStartMs).coerceAtLeast(200L)
 
             val shortSide = minOf(metaW, metaH).coerceAtLeast(1)
-            val scaleByShort = minOf(1f, targetHeight.coerceIn(480, 2160).toFloat() / shortSide.toFloat())
+            val scaleByShort = minOf(1f, targetHeight.coerceIn(240, 2160).toFloat() / shortSide.toFloat())
             val maxLongCap = if (targetHeight > 1080) 3840f else 1920f
             val scaleCap = minOf(scaleByShort, maxLongCap / maxOf(metaW, metaH).coerceAtLeast(1).toFloat())
             val encW = (((metaW * scaleCap).roundToInt().coerceAtLeast(256)) / 2) * 2
@@ -740,6 +740,9 @@ object TimesliceProcessor {
                 inputSurface.setPresentationTime(f * stepNs)
                 inputSurface.swapBuffers()
                 drain(false)
+                if (f > 0 && f % 30 == 0) {
+                    bmpCache.evictAll()
+                }
                 onEncodeProgress(frac)
             }
             drain(true)

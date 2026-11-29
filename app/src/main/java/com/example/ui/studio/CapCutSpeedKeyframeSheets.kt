@@ -691,7 +691,6 @@ fun TransformToolSheet(
     val tr = evaluatedTransform
     val latestTr by androidx.compose.runtime.rememberUpdatedState(tr)
     val latestOpacity by androidx.compose.runtime.rememberUpdatedState(opacity)
-    val maxZoomRange = maxOf(300f, ceil(tr.zoomPercent))
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -812,19 +811,21 @@ fun TransformToolSheet(
                 }
             }
 
-            LabeledSlider("Position X", tr.posX, -1f..1f, String.format(Locale.US, "%.2f", tr.posX)) {
-                onUpdateTransform(latestTr.copy(posX = it), latestOpacity)
+            val posXPct = (tr.posX.coerceIn(-1f, 1f) * 100f)
+            val posYPct = (tr.posY.coerceIn(-1f, 1f) * 100f)
+            LabeledSlider("Position X", posXPct, -100f..100f, "${posXPct.roundToInt()}") {
+                onUpdateTransform(latestTr.copy(posX = (it.coerceIn(-100f, 100f) / 100f).coerceIn(-1f, 1f)), latestOpacity)
             }
-            LabeledSlider("Position Y", tr.posY, -1f..1f, String.format(Locale.US, "%.2f", tr.posY)) {
-                onUpdateTransform(latestTr.copy(posY = it), latestOpacity)
+            LabeledSlider("Position Y", posYPct, -100f..100f, "${posYPct.roundToInt()}") {
+                onUpdateTransform(latestTr.copy(posY = (it.coerceIn(-100f, 100f) / 100f).coerceIn(-1f, 1f)), latestOpacity)
             }
             LabeledSlider(
                 "Zoom",
-                tr.zoomPercent.coerceIn(100f, maxZoomRange),
-                100f..maxZoomRange,
-                "${tr.zoomPercent.roundToInt()}%",
+                tr.zoomPercent.coerceIn(10f, 300f),
+                10f..300f,
+                "${tr.zoomPercent.coerceIn(10f, 300f).roundToInt()}%",
             ) {
-                onUpdateTransform(latestTr.copy(zoomPercent = it), latestOpacity)
+                onUpdateTransform(latestTr.copy(zoomPercent = it.coerceIn(10f, 300f)), latestOpacity)
             }
             val normalizedRot = (((tr.rotateDeg % 360f) + 360f) % 360f).let { if (it >= 359.95f) 0f else it }
             LabeledSlider("Rotate", normalizedRot, 0f..360f, "${normalizedRot.roundToInt()}°") {
@@ -1053,7 +1054,7 @@ fun LabeledSlider(
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { onValueChange(it.coerceIn(range.start, range.endInclusive)) },
             valueRange = range,
             colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = LunaMint),
             modifier = Modifier.height(34.dp),

@@ -1734,6 +1734,15 @@ class StudioViewModel(
     fun updateSelectedClipTransform(transform: TransformSettings, pushHistory: Boolean = false) {
         val target = activeClipAtPlayhead()
         if (_snapshot.value.isVideoTrackLocked(target.trackIndex)) return
+        val clampedTransform = transform.copy(
+            posX = transform.posX.coerceIn(-1f, 1f),
+            posY = transform.posY.coerceIn(-1f, 1f),
+            zoomPercent = transform.zoomPercent.coerceIn(10f, 300f),
+            scaleXPercent = transform.scaleXPercent.coerceIn(10f, 300f),
+            scaleYPercent = transform.scaleYPercent.coerceIn(10f, 300f),
+            pivotX = transform.pivotX.coerceIn(0f, 1f),
+            pivotY = transform.pivotY.coerceIn(0f, 1f),
+        )
         val local = localPlayheadMs(target.id)
         mutate(pushHistory = pushHistory) { s ->
             s.copy(
@@ -1746,20 +1755,20 @@ class StudioViewModel(
                         when {
                             nearKf != null -> clip.copy(
                                 transform = clip.transform.copy(
-                                    mirrorHorizontal = transform.mirrorHorizontal,
-                                    flipVertical = transform.flipVertical,
-                                    pivotX = transform.pivotX,
-                                    pivotY = transform.pivotY,
-                                    scaleXLinked = transform.scaleXLinked,
-                                    scaleXPercent = transform.scaleXPercent,
-                                    scaleYPercent = transform.scaleYPercent,
+                                    mirrorHorizontal = clampedTransform.mirrorHorizontal,
+                                    flipVertical = clampedTransform.flipVertical,
+                                    pivotX = clampedTransform.pivotX,
+                                    pivotY = clampedTransform.pivotY,
+                                    scaleXLinked = clampedTransform.scaleXLinked,
+                                    scaleXPercent = clampedTransform.scaleXPercent,
+                                    scaleYPercent = clampedTransform.scaleYPercent,
                                 ),
                                 keyframes = clip.keyframes.map { kf ->
                                     if (kf.id == nearKf.id) kf.copy(
-                                        posX = transform.posX,
-                                        posY = transform.posY,
-                                        zoomPercent = transform.zoomPercent,
-                                        rotateDeg = transform.rotateDeg,
+                                        posX = clampedTransform.posX,
+                                        posY = clampedTransform.posY,
+                                        zoomPercent = clampedTransform.zoomPercent,
+                                        rotateDeg = clampedTransform.rotateDeg,
                                     ) else kf
                                 },
                             )
@@ -1768,30 +1777,30 @@ class StudioViewModel(
                                 val created = baseEval.copy(
                                     id = UUID.randomUUID().toString(),
                                     timeMs = local,
-                                    posX = transform.posX,
-                                    posY = transform.posY,
-                                    zoomPercent = transform.zoomPercent,
-                                    rotateDeg = transform.rotateDeg,
+                                    posX = clampedTransform.posX,
+                                    posY = clampedTransform.posY,
+                                    zoomPercent = clampedTransform.zoomPercent,
+                                    rotateDeg = clampedTransform.rotateDeg,
                                 )
                                 _selectedKeyframeId.value = created.id
                                 clip.copy(
                                     transform = clip.transform.copy(
-                                        mirrorHorizontal = transform.mirrorHorizontal,
-                                        flipVertical = transform.flipVertical,
-                                        pivotX = transform.pivotX,
-                                        pivotY = transform.pivotY,
-                                        scaleXLinked = transform.scaleXLinked,
-                                        scaleXPercent = transform.scaleXPercent,
-                                        scaleYPercent = transform.scaleYPercent,
+                                        mirrorHorizontal = clampedTransform.mirrorHorizontal,
+                                        flipVertical = clampedTransform.flipVertical,
+                                        pivotX = clampedTransform.pivotX,
+                                        pivotY = clampedTransform.pivotY,
+                                        scaleXLinked = clampedTransform.scaleXLinked,
+                                        scaleXPercent = clampedTransform.scaleXPercent,
+                                        scaleYPercent = clampedTransform.scaleYPercent,
                                     ),
                                     keyframes = (clip.keyframes + created).sortedBy { it.timeMs },
                                 )
                             }
-                            else -> clip.copy(transform = transform)
+                            else -> clip.copy(transform = clampedTransform)
                         }
                     } else {
                         // Keyframe OFF: Always edit BASE transform for whole clip, never create keyframes!
-                        clip.copy(transform = transform)
+                        clip.copy(transform = clampedTransform)
                     }
                 }
             )
@@ -1859,9 +1868,9 @@ class StudioViewModel(
     fun applyPreviewVideoGesture(zoomScaleFactor: Float, panDeltaX: Float, panDeltaY: Float, rotationDeltaDeg: Float) {
         val clip = activeClipAtPlayhead()
         val cur = evaluatedClipTransform(clip)
-        val nextZoom = (cur.zoomPercent * zoomScaleFactor).coerceIn(100f, 360f)
-        val nextPosX = (cur.posX + panDeltaX).coerceIn(-1.5f, 1.5f)
-        val nextPosY = (cur.posY + panDeltaY).coerceIn(-1.5f, 1.5f)
+        val nextZoom = (cur.zoomPercent * zoomScaleFactor).coerceIn(10f, 300f)
+        val nextPosX = (cur.posX + panDeltaX).coerceIn(-1f, 1f)
+        val nextPosY = (cur.posY + panDeltaY).coerceIn(-1f, 1f)
         val nextRot = if (abs(rotationDeltaDeg) < 0.0001f) cur.rotateDeg else (cur.rotateDeg + rotationDeltaDeg)
         updateSelectedClipTransform(
             cur.copy(
@@ -2474,8 +2483,12 @@ class StudioViewModel(
     }
 
     fun updateTimesliceSettings(settings: TimesliceSettings, commitHistory: Boolean = false) {
-        val target = activeClipAtPlayhead()
-        if (_snapshot.value.isVideoTrackLocked(target.trackIndex)) return
+        val snap = _snapshot.value
+        val target = _selectedClipId.value?.let { id ->
+            snap.clips.firstOrNull { it.id == id && it.timeslice.enabled }
+                ?: snap.clips.firstOrNull { it.id == id }
+        } ?: activeClipAtPlayhead()
+        if (snap.isVideoTrackLocked(target.trackIndex)) return
         val clamped = if (settings.isCapCutModeActive()) {
             settings.copy(
                 capcutAmount = settings.capcutAmount.coerceIn(0f, 100f),
@@ -2484,7 +2497,15 @@ class StudioViewModel(
                 capcutStretchDurationSec = settings.capcutStretchDurationSec.coerceIn(0.3f, 0.5f),
                 capcutEffectLayerId = null,
             )
-        } else settings
+        } else {
+            settings.copy(
+                sliceCount = settings.clampedSliceCount(),
+                sliceAngleDeg = settings.clampedAngleDeg(),
+                frameInterval = settings.clampedFrameInterval(),
+                frameOffset = settings.clampedFrameOffset(),
+                sliceFeather = settings.clampedFeather(),
+            )
+        }
 
         mutate(pushHistory = commitHistory) { s ->
             val updatedClips = s.clips.map { c ->
@@ -3331,6 +3352,7 @@ class StudioViewModel(
             0,
             "Preparing Multi-Track Composition (${enrichedConfig.resolution.shortLabel} @ ${enrichedConfig.frameRate}fps)...",
         )
+        var pendingExportWarning: String? = null
         exportManager.startCapCutExport(
             sourceVideoUri = video.uri,
             snapshot = snap,
@@ -3340,8 +3362,16 @@ class StudioViewModel(
             onProgress = { pct ->
                 _exportState.value = ExportUiState.Rendering(pct, "Exporting ${enrichedConfig.resolution.shortLabel} • ${enrichedConfig.frameRate}fps...")
             },
+            onWarning = { warn ->
+                pendingExportWarning = warn
+                _statusMessage.value = warn
+            },
             onSuccess = { record, locationLabel ->
-                _exportState.value = ExportUiState.Success(record, locationLabel)
+                _exportState.value = ExportUiState.Success(
+                    record = record,
+                    savedLocationLabel = locationLabel,
+                    warningMessage = pendingExportWarning,
+                )
                 viewModelScope.launch {
                     repository.recordExport(record)
                     if (snap.activePreset.id.isNotBlank()) repository.incrementUsage(snap.activePreset.id)
@@ -3812,7 +3842,17 @@ class StudioViewModel(
         val target = activeClipAtPlayhead()
         if (_snapshot.value.isVideoTrackLocked(target.trackIndex)) return
         mutate(pushHistory = commitHistory) { s ->
-            s.copy(clips = s.clips.map { if (it.id == target.id) updater(it) else it })
+            s.copy(
+                clips = s.clips.map {
+                    if (it.id == target.id) {
+                        val updated = updater(it)
+                        updated.copy(
+                            depthAmount = updated.depthAmount.coerceIn(0f, 1f),
+                            opacity = updated.opacity.coerceIn(0f, 1f),
+                        )
+                    } else it
+                }
+            )
         }
     }
 

@@ -97,6 +97,7 @@ import com.example.ui.theme.StudioError
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun LunaProBottomBar(
@@ -696,14 +697,19 @@ fun RemoveBgDepthSheet(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val depthPct = (clip.depthAmount.coerceIn(0f, 1f) * 100f)
                 Text("Depth", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.width(64.dp))
                 Slider(
-                    value = clip.depthAmount,
-                    onValueChange = { v -> onUpdateClip { it.copy(depthAmount = v) } },
+                    value = depthPct,
+                    onValueChange = { v ->
+                        val clampedNorm = (v.coerceIn(0f, 100f) / 100f).coerceIn(0f, 1f)
+                        onUpdateClip { it.copy(depthAmount = clampedNorm) }
+                    },
+                    valueRange = 0f..100f,
                     modifier = Modifier.weight(1f),
                     colors = SliderDefaults.colors(thumbColor = CyberCyan, activeTrackColor = CyberCyan),
                 )
-                Text("${(clip.depthAmount * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = TextPrimary, modifier = Modifier.width(40.dp))
+                Text("${depthPct.roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = TextPrimary, modifier = Modifier.width(40.dp))
             }
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Motion Tracking", style = MaterialTheme.typography.bodyMedium, color = TextPrimary, modifier = Modifier.weight(1f))
@@ -814,19 +820,19 @@ fun LunaNodeInspectorPanel(
                 }
             }
 
-            // Position
+            // Position (-100..+100 UI mapped to -1f..+1f normalized)
             NodeInspectorRow("Position", hasKeyframeAtPlayhead, onToggleKeyframe) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CompactValSlider("X", evaluatedTransform.posX, -1f..1f, Modifier.weight(1f)) {
-                        onUpdateTransform(evaluatedTransform.copy(posX = it))
+                    CompactValSlider("X", evaluatedTransform.posX.coerceIn(-1f, 1f) * 100f, -100f..100f, Modifier.weight(1f)) { v ->
+                        onUpdateTransform(evaluatedTransform.copy(posX = (v.coerceIn(-100f, 100f) / 100f).coerceIn(-1f, 1f)))
                     }
-                    CompactValSlider("Y", evaluatedTransform.posY, -1f..1f, Modifier.weight(1f)) {
-                        onUpdateTransform(evaluatedTransform.copy(posY = it))
+                    CompactValSlider("Y", evaluatedTransform.posY.coerceIn(-1f, 1f) * 100f, -100f..100f, Modifier.weight(1f)) { v ->
+                        onUpdateTransform(evaluatedTransform.copy(posY = (v.coerceIn(-100f, 100f) / 100f).coerceIn(-1f, 1f)))
                     }
                 }
             }
 
-            // Scale + linked chain toggle
+            // Scale (10%..300%) + linked chain toggle
             NodeInspectorRow(
                 label = "Scale",
                 keyed = hasKeyframeAtPlayhead,
@@ -848,16 +854,17 @@ fun LunaNodeInspectorPanel(
                 },
             ) {
                 if (evaluatedTransform.scaleXLinked) {
-                    CompactValSlider("Uniform", evaluatedTransform.zoomPercent, 25f..300f, Modifier.fillMaxWidth()) {
-                        onUpdateTransform(evaluatedTransform.copy(zoomPercent = it, scaleXPercent = it, scaleYPercent = it))
+                    CompactValSlider("Uniform", evaluatedTransform.zoomPercent.coerceIn(10f, 300f), 10f..300f, Modifier.fillMaxWidth()) { v ->
+                        val clamped = v.coerceIn(10f, 300f)
+                        onUpdateTransform(evaluatedTransform.copy(zoomPercent = clamped, scaleXPercent = clamped, scaleYPercent = clamped))
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CompactValSlider("X%", evaluatedTransform.scaleXPercent, 25f..300f, Modifier.weight(1f)) {
-                            onUpdateTransform(evaluatedTransform.copy(scaleXPercent = it))
+                        CompactValSlider("X%", evaluatedTransform.scaleXPercent.coerceIn(10f, 300f), 10f..300f, Modifier.weight(1f)) { v ->
+                            onUpdateTransform(evaluatedTransform.copy(scaleXPercent = v.coerceIn(10f, 300f)))
                         }
-                        CompactValSlider("Y%", evaluatedTransform.scaleYPercent, 25f..300f, Modifier.weight(1f)) {
-                            onUpdateTransform(evaluatedTransform.copy(scaleYPercent = it))
+                        CompactValSlider("Y%", evaluatedTransform.scaleYPercent.coerceIn(10f, 300f), 10f..300f, Modifier.weight(1f)) { v ->
+                            onUpdateTransform(evaluatedTransform.copy(scaleYPercent = v.coerceIn(10f, 300f)))
                         }
                     }
                 }
@@ -995,16 +1002,22 @@ private fun CompactValSlider(
     onChange: (Float) -> Unit,
 ) {
     Row(modifier = modifier.height(26.dp), verticalAlignment = Alignment.CenterVertically) {
+        val clamped = value.coerceIn(range.start, range.endInclusive)
         Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.width(34.dp))
         Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
+            value = clamped,
+            onValueChange = { onChange(it.coerceIn(range.start, range.endInclusive)) },
             valueRange = range,
             modifier = Modifier.weight(1f),
             colors = SliderDefaults.colors(thumbColor = CyberCyan, activeTrackColor = CyberCyan),
         )
+        val readoutText = if (range.endInclusive - range.start >= 50f) {
+            "${clamped.roundToInt()}"
+        } else {
+            String.format(Locale.US, "%.1f", clamped)
+        }
         Text(
-            text = String.format(Locale.US, "%.1f", value),
+            text = readoutText,
             style = MaterialTheme.typography.labelSmall,
             color = TextPrimary,
             modifier = Modifier.width(38.dp),

@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -481,6 +482,7 @@ fun StudioScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var capcutLoopWindowMs by remember { mutableStateOf<LongRange?>(null) }
     var seekSettlingUntilNs by remember { mutableLongStateOf(0L) }
+    var lastDirectSeekedMs by remember { mutableLongStateOf(Long.MIN_VALUE) }
 
     val (proxyHeight, proxyFps) = remember(previewQuality, autoDroppedTo360p) {
         previewQuality.effectiveProxySpec(autoDroppedTo360p)
@@ -649,6 +651,7 @@ fun StudioScreen(
             val maxLocalTimeline = (spanDur - 25L).coerceAtLeast(0L)
             val localTimeline = (ms - sp.startMs).coerceIn(0L, maxLocalTimeline)
             val localMedia = timelineToSourceMediaMs(sp.clip, localTimeline, spanDur)
+            lastDirectSeekedMs = ms
             seekSettlingUntilNs = System.nanoTime() + 220_000_000L
             exoPlayer.seekTo(spanIdx, localMedia)
         }
@@ -766,7 +769,7 @@ fun StudioScreen(
         }
     }
 
-    // Immediate V1 frame refresh & exact playhead synchronization when paused
+    // Immediate V1 frame refresh on clip property edits when paused
     LaunchedEffect(
         previewClip.id,
         previewClip.adjust,
@@ -778,24 +781,28 @@ fun StudioScreen(
         previewClip.opacity,
         previewClip.keyframes,
         previewClip.speed,
-        playheadMs,
         v1Spans,
     ) {
         if (selectedVideo != null && !isPlaying) {
-            val targetIdx = findPreviewSpanIndex(v1Spans, playheadMs)
-            if (targetIdx in v1Spans.indices) {
-                val sp = v1Spans[targetIdx]
-                val spanDur = (sp.endMs - sp.startMs).coerceAtLeast(1L)
-                val maxLocalTimeline = (spanDur - 25L).coerceAtLeast(0L)
-                val localTimeline = (playheadMs - sp.startMs).coerceIn(0L, maxLocalTimeline)
-                val localMedia = timelineToSourceMediaMs(sp.clip, localTimeline, spanDur)
-                exoPlayer.seekTo(targetIdx, localMedia)
-            }
+            seekV1ToTimelineMs(latestPlayheadMs)
         }
     }
 
-    // Update live V1 playback speed, audio pitch, track mute, and interpolated clip Volume Keyframes
+    // Paused playhead seek sync (skips playback ticks & skips duplicate seeks already issued by scrub/tap)
+    LaunchedEffect(if (isPlaying) -1L else playheadMs, isPlaying, v1Spans) {
+        if (selectedVideo != null && !isPlaying && playheadMs != lastDirectSeekedMs) {
+            seekV1ToTimelineMs(playheadMs)
+        }
+    }
+
+    // Update live V1 playback speed, audio pitch, track mute, and interpolated clip Volume Keyframes without 60Hz churn
     val v1TrackMuted = snapshot.isVideoTrackMuted(0)
+    val hasDynamicV1Audio = (!bypassEffects && previewClip.speed.mode != SpeedMode.NORMAL) ||
+        previewClip.volumeKeyframes.isNotEmpty()
+    val v1AudioTimeKeyMs = if (hasDynamicV1Audio) (previewLocalMs / 40L) * 40L else 0L
+    var lastAppliedV1Speed by remember(exoPlayer) { mutableFloatStateOf(-1f) }
+    var lastAppliedV1Pitch by remember(exoPlayer) { mutableFloatStateOf(-1f) }
+    var lastAppliedV1Volume by remember(exoPlayer) { mutableFloatStateOf(-1f) }
     LaunchedEffect(
         previewClip.id,
         previewClip.speed,
@@ -803,7 +810,7 @@ fun StudioScreen(
         previewClip.volumeKeyframes,
         previewClip.isMuted,
         v1TrackMuted,
-        previewLocalMs,
+        v1AudioTimeKeyMs,
         bypassEffects,
     ) {
         val spanDur = ((previewSpan?.endMs ?: 0L) - (previewSpan?.startMs ?: 0L)).coerceAtLeast(1L)
@@ -817,13 +824,21 @@ fun StudioScreen(
             previewClip.speed.speedAtProgress(sp).coerceIn(0.1f, 8f)
         }
         val pitch = if (!bypassEffects && previewClip.speed.changeAudioPitch) spd.coerceIn(0.4f, 2.5f) else 1f
-        exoPlayer.playbackParameters = PlaybackParameters(spd, pitch)
+        if (abs(spd - lastAppliedV1Speed) > 0.01f || abs(pitch - lastAppliedV1Pitch) > 0.01f) {
+            lastAppliedV1Speed = spd
+            lastAppliedV1Pitch = pitch
+            exoPlayer.playbackParameters = PlaybackParameters(spd, pitch)
+        }
         val evalVol = VolumeKeyframeEvaluator.evaluate(
             keyframes = previewClip.volumeKeyframes,
             localTimeMs = previewLocalMs,
             baseVolumePercent = previewClip.volumePercent,
         )
-        exoPlayer.volume = if (previewClip.isMuted || v1TrackMuted) 0f else (evalVol / 100f).coerceIn(0f, 1f)
+        val targetVol = if (previewClip.isMuted || v1TrackMuted) 0f else (evalVol / 100f).coerceIn(0f, 1f)
+        if (abs(targetVol - lastAppliedV1Volume) > 0.005f) {
+            lastAppliedV1Volume = targetVol
+            exoPlayer.volume = targetVol
+        }
     }
 
     // Sync Audio Track 1 (A1) & Audio Track 2 (A2) simultaneously during playback (respecting Hide & Mute per track)
@@ -1237,7 +1252,7 @@ fun StudioScreen(
                             .graphicsLayer {
                                 val punchScale = 1f + punchFraction * 0.08f
                                 val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(previewClip.id, snapshot.bones)
-                                val baseScale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * previewClip.crop.scaleCrop * punchScale
+                                val baseScale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.10f, 5f) * previewClip.crop.scaleCrop * punchScale
                                 val sxRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleXPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
                                 val syRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleYPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
                                 val mirrorSign = if (previewClip.transform.mirrorHorizontal) -1f else 1f
@@ -1258,7 +1273,7 @@ fun StudioScreen(
                                 .graphicsLayer {
                                     val punchScale = 1f + punchFraction * 0.08f
                                     val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(previewClip.id, snapshot.bones)
-                                    val baseScale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * previewClip.crop.scaleCrop * punchScale
+                                    val baseScale = (previewEvalTransform.zoomPercent / 100f).coerceIn(0.10f, 5f) * previewClip.crop.scaleCrop * punchScale
                                     val sxRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleXPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
                                     val syRatio = if (previewClip.transform.scaleXLinked) 1f else (previewClip.transform.scaleYPercent / previewClip.transform.zoomPercent.coerceAtLeast(1f))
                                     val mirrorSign = if (previewClip.transform.mirrorHorizontal) -1f else 1f
@@ -1541,7 +1556,7 @@ fun StudioScreen(
                                             )
                                             val cx = halfW + ev.posX * halfW
                                             val cy = halfH - ev.posY * halfH
-                                            val s = (ev.zoomPercent / 100f).coerceIn(0.25f, 5f) * clip.crop.scaleCrop
+                                            val s = (ev.zoomPercent / 100f).coerceIn(0.10f, 5f) * clip.crop.scaleCrop
                                             val hw = halfW * s + hitPadPx
                                             val hh = halfH * s + hitPadPx
                                             abs(pt.x - cx) <= hw && abs(pt.y - cy) <= hh
@@ -1666,11 +1681,7 @@ fun StudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        val badgeLabel = when {
-                            previewQuality == PreviewQuality.AUTO && autoDroppedTo360p -> "Preview: Auto (360p)"
-                            previewQuality == PreviewQuality.AUTO -> "Preview: Auto"
-                            else -> "Preview: ${previewQuality.label}"
-                        }
+                        val badgeLabel = "Preview: ${proxyHeight}p"
                         Text(
                             text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
@@ -3244,7 +3255,13 @@ private fun UpperVideoTrackPreviewLayer(
         upperPlayer.setVideoEffects(fx)
     }
 
-    LaunchedEffect(playheadMs, isPlaying, activeIdx, trackSpans) {
+    val latestUpperPlayheadMs by rememberUpdatedState(playheadMs)
+    val latestUpperTrackSpans by rememberUpdatedState(trackSpans)
+
+    // Paused scrub/seek sync (zero 60Hz relaunches while playing)
+    LaunchedEffect(if (isPlaying) -1L else playheadMs, isPlaying, activeIdx, trackSpans) {
+        if (isPlaying) return@LaunchedEffect
+        upperPlayer.playWhenReady = false
         if (activeIdx in trackSpans.indices) {
             val sp = trackSpans[activeIdx]
             val spanDur = (sp.endMs - sp.startMs).coerceAtLeast(1L)
@@ -3252,23 +3269,57 @@ private fun UpperVideoTrackPreviewLayer(
             val locTl = (playheadMs - sp.startMs).coerceIn(0L, maxLocal)
             val locMedia = timelineToSourceMediaMs(sp.clip, locTl, spanDur)
             val drift = abs(upperPlayer.currentPosition - locMedia)
-            if (!isPlaying || upperPlayer.currentMediaItemIndex != activeIdx || drift > 140L) {
+            if (upperPlayer.currentMediaItemIndex != activeIdx || drift > 35L) {
                 upperPlayer.seekTo(activeIdx, locMedia)
-            }
-            upperPlayer.playWhenReady = isPlaying
-        } else {
-            upperPlayer.playWhenReady = false
-            // Preload/seek upcoming upper-track clip ~550ms before playhead reaches it
-            val upcomingIdx = trackSpans.indexOfFirst {
-                it.startMs > playheadMs && (it.startMs - playheadMs) <= 550L
-            }
-            if (upcomingIdx in trackSpans.indices && upperPlayer.currentMediaItemIndex != upcomingIdx) {
-                upperPlayer.seekTo(upcomingIdx, 0L)
             }
         }
     }
 
+    // Playing drift/preload monitor (polls gently every 120ms without coroutine cancel/relaunch)
+    LaunchedEffect(isPlaying, trackSpans) {
+        if (!isPlaying) {
+            upperPlayer.playWhenReady = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            val curMs = latestUpperPlayheadMs
+            val spList = latestUpperTrackSpans
+            val idx = findActiveSpanIndex(spList, curMs)
+            if (idx in spList.indices) {
+                val sp = spList[idx]
+                val spanDur = (sp.endMs - sp.startMs).coerceAtLeast(1L)
+                val maxLocal = (spanDur - 25L).coerceAtLeast(0L)
+                val locTl = (curMs - sp.startMs).coerceIn(0L, maxLocal)
+                val locMedia = timelineToSourceMediaMs(sp.clip, locTl, spanDur)
+                val drift = abs(upperPlayer.currentPosition - locMedia)
+                if (upperPlayer.currentMediaItemIndex != idx || drift > 220L) {
+                    upperPlayer.seekTo(idx, locMedia)
+                }
+                if (!upperPlayer.playWhenReady) {
+                    upperPlayer.playWhenReady = true
+                }
+            } else {
+                if (upperPlayer.playWhenReady) {
+                    upperPlayer.playWhenReady = false
+                }
+                val upcomingIdx = spList.indexOfFirst {
+                    it.startMs > curMs && (it.startMs - curMs) <= 550L
+                }
+                if (upcomingIdx in spList.indices && upperPlayer.currentMediaItemIndex != upcomingIdx) {
+                    upperPlayer.seekTo(upcomingIdx, 0L)
+                }
+            }
+            kotlinx.coroutines.delay(120L)
+        }
+    }
+
     val isTrackMuted = snapshot.isVideoTrackMuted(trackIndex)
+    val hasDynamicUpperAudio = (!bypassEffects && fallbackClip.speed.mode != SpeedMode.NORMAL) ||
+        fallbackClip.volumeKeyframes.isNotEmpty()
+    val upperAudioTimeKeyMs = if (hasDynamicUpperAudio) (localMs / 40L) * 40L else 0L
+    var lastUpperSpeed by remember(upperPlayer) { mutableFloatStateOf(-1f) }
+    var lastUpperPitch by remember(upperPlayer) { mutableFloatStateOf(-1f) }
+    var lastUpperVolume by remember(upperPlayer) { mutableFloatStateOf(-1f) }
     LaunchedEffect(
         fallbackClip.id,
         fallbackClip.speed,
@@ -3276,7 +3327,8 @@ private fun UpperVideoTrackPreviewLayer(
         fallbackClip.volumeKeyframes,
         fallbackClip.isMuted,
         isTrackMuted,
-        localMs,
+        activeSpan != null,
+        upperAudioTimeKeyMs,
         bypassEffects,
     ) {
         val spanDur = ((activeSpan?.endMs ?: 0L) - (activeSpan?.startMs ?: 0L)).coerceAtLeast(1L)
@@ -3290,13 +3342,21 @@ private fun UpperVideoTrackPreviewLayer(
             fallbackClip.speed.speedAtProgress(sp).coerceIn(0.1f, 8f)
         }
         val pitch = if (!bypassEffects && fallbackClip.speed.changeAudioPitch) spd.coerceIn(0.4f, 2.5f) else 1f
-        upperPlayer.playbackParameters = PlaybackParameters(spd, pitch)
+        if (abs(spd - lastUpperSpeed) > 0.01f || abs(pitch - lastUpperPitch) > 0.01f) {
+            lastUpperSpeed = spd
+            lastUpperPitch = pitch
+            upperPlayer.playbackParameters = PlaybackParameters(spd, pitch)
+        }
         val evalVol = VolumeKeyframeEvaluator.evaluate(
             keyframes = fallbackClip.volumeKeyframes,
             localTimeMs = localMs,
             baseVolumePercent = fallbackClip.volumePercent,
         )
-        upperPlayer.volume = if (fallbackClip.isMuted || isTrackMuted || activeSpan == null) 0f else (evalVol / 100f).coerceIn(0f, 1f)
+        val targetVol = if (fallbackClip.isMuted || isTrackMuted || activeSpan == null) 0f else (evalVol / 100f).coerceIn(0f, 1f)
+        if (abs(targetVol - lastUpperVolume) > 0.005f) {
+            lastUpperVolume = targetVol
+            upperPlayer.volume = targetVol
+        }
     }
 
     if (activeSpan != null) {
@@ -3355,7 +3415,7 @@ private fun UpperVideoTrackPreviewLayer(
                 .graphicsLayer {
                     val punchScale = 1f + punchFraction * 0.08f
                     val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(fallbackClip.id, snapshot.bones)
-                    val baseScale = (evalTransform.zoomPercent / 100f).coerceIn(0.25f, 5f) * fallbackClip.crop.scaleCrop * punchScale
+                    val baseScale = (evalTransform.zoomPercent / 100f).coerceIn(0.10f, 5f) * fallbackClip.crop.scaleCrop * punchScale
                     val sxRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleXPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
                     val syRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleYPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
                     val mirrorSign = if (fallbackClip.transform.mirrorHorizontal) -1f else 1f
@@ -3458,16 +3518,25 @@ private fun AudioSlotPreviewSync(
             audioPlayer.playWhenReady = true
         }
     }
-    LaunchedEffect(activeTrack?.id, activeTrack?.volumePercent, activeTrack?.volumeKeyframes, playheadMs, isPlaying, isTrackMuted) {
+    val hasDynamicAuVol = activeTrack?.volumeKeyframes?.isNotEmpty() == true
+    val auVolTimeKeyMs = if (hasDynamicAuVol && isPlaying) (playheadMs / 40L) * 40L else 0L
+    var lastAppliedAuVol by remember(audioPlayer) { mutableFloatStateOf(-1f) }
+    LaunchedEffect(activeTrack?.id, activeTrack?.volumePercent, activeTrack?.volumeKeyframes, auVolTimeKeyMs, isPlaying, isTrackMuted) {
         val track = activeTrack ?: return@LaunchedEffect
         if (isPlaying) {
-            if (isTrackMuted) {
-                audioPlayer.volume = 0f
+            val targetVol = if (isTrackMuted) {
+                0f
             } else {
-                val localAu = (playheadMs - track.startMs).coerceIn(0L, (track.endMs - track.startMs).coerceAtLeast(1L))
+                val localAu = (latestPlayheadMs - track.startMs).coerceIn(0L, (track.endMs - track.startMs).coerceAtLeast(1L))
                 val evalAuVol = VolumeKeyframeEvaluator.evaluate(track.volumeKeyframes, localAu, track.volumePercent)
-                audioPlayer.volume = (evalAuVol / 100f).coerceIn(0f, 1f)
+                (evalAuVol / 100f).coerceIn(0f, 1f)
             }
+            if (abs(targetVol - lastAppliedAuVol) > 0.005f) {
+                lastAppliedAuVol = targetVol
+                audioPlayer.volume = targetVol
+            }
+        } else {
+            lastAppliedAuVol = -1f
         }
     }
 }

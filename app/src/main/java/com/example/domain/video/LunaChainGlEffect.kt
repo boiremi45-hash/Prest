@@ -2,7 +2,7 @@ package com.example.domain.video
 
 import android.content.Context
 import android.opengl.GLES20
-import androidx.media3.common.VideoFrameProcessingException
+import android.util.Log
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
@@ -34,12 +34,27 @@ private class LunaChainShaderProgram(
 ) : BaseGlShaderProgram(useHdr, 1) {
 
     private var glProgram: GlProgram? = null
+    private var passthroughProgram: GlProgram? = null
     private var width = 1
     private var height = 1
+    private var frameCounter = 0
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
         width = inputWidth.coerceAtLeast(1)
         height = inputHeight.coerceAtLeast(1)
+        if (passthroughProgram == null) {
+            runCatching {
+                passthroughProgram = GlProgram(VERTEX_SHADER, PASSTHROUGH_FRAGMENT_SHADER).apply {
+                    setBufferAttribute(
+                        "aFramePosition",
+                        GlUtil.getNormalizedCoordinateBounds(),
+                        GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE,
+                    )
+                }
+            }.onFailure { e ->
+                Log.e("LunaChainGlEffect", "Passthrough compile error", e)
+            }
+        }
         if (glProgram == null) {
             try {
                 glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER).apply {
@@ -50,14 +65,33 @@ private class LunaChainShaderProgram(
                     )
                 }
             } catch (e: Exception) {
-                throw VideoFrameProcessingException(e)
+                Log.e("LunaChainGlEffect", "Chain shader compile error for $layerId; using passthrough", e)
+                ExportEffectWarningTracker.recordSkippedEffect("Layer Effect")
+                glProgram = null
             }
         }
         return Size(width, height)
     }
 
+    private fun drawPassthrough(inputTexId: Int) {
+        val copyProg = passthroughProgram ?: return
+        runCatching {
+            copyProg.use()
+            copyProg.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            copyProg.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }.onFailure { err ->
+            Log.e("LunaChainGlEffect", "Passthrough draw error for $layerId", err)
+        }
+    }
+
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-        val program = glProgram ?: return
+        frameCounter++
+        val program = glProgram
+        if (program == null) {
+            drawPassthrough(inputTexId)
+            return
+        }
         val params = paramsProvider()
         val timeMs = (presentationTimeUs / 1_000L).coerceAtLeast(0L)
         val timelineMs = (timeMs + params.timelineOffsetMs).coerceAtLeast(0L)
@@ -96,16 +130,28 @@ private class LunaChainShaderProgram(
             program.setFloatUniform("uP4", layer?.param4?.coerceIn(0f, 1f) ?: 0.5f)
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            GlUtil.checkGlError()
+
+            if (frameCounter % 30 == 0) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            }
+            val glErr = GLES20.glGetError()
+            if (glErr != GLES20.GL_NO_ERROR) {
+                Log.w("LunaChainGlEffect", "Cleared GL error 0x${Integer.toHexString(glErr)} on layer=$layerId")
+            }
         } catch (e: Exception) {
-            throw VideoFrameProcessingException(e)
+            val fxName = layer?.name?.ifBlank { layer.resolvedShaderKey() } ?: layerId
+            Log.e("LunaChainGlEffect", "Effect '$fxName' failed on frame $frameCounter; skipping for frame", e)
+            ExportEffectWarningTracker.recordSkippedEffect(fxName)
+            drawPassthrough(inputTexId)
         }
     }
 
     override fun release() {
         super.release()
         runCatching { glProgram?.delete() }
+        runCatching { passthroughProgram?.delete() }
         glProgram = null
+        passthroughProgram = null
     }
 
     private companion object {
@@ -140,6 +186,7 @@ private class LunaChainShaderProgram(
             "audio_beat_flash" -> 29
             "luma_fade" -> 30
             "particle_spark" -> 31
+            "time_slice" -> 32
             else -> 0
         }
 
@@ -149,6 +196,15 @@ varying vec2 vTexSamplingCoord;
 void main() {
     gl_Position = aFramePosition;
     vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;
+}
+"""
+
+        const val PASSTHROUGH_FRAGMENT_SHADER = """
+precision mediump float;
+uniform sampler2D uTexSampler;
+varying vec2 vTexSamplingCoord;
+void main() {
+    gl_FragColor = texture2D(uTexSampler, vTexSamplingCoord);
 }
 """
 
@@ -211,7 +267,7 @@ void main() {
         vec2 c = abs(sUv - 0.5) * 2.0;
         float ring = max(c.x, c.y);
         float rings = 1.0 + floor(uP1 * 4.0 + 0.5);
-        float scale = pow(0.68, floor(ring * rings));
+        float scale = pow(0.68, max(floor(ring * rings), 0.0));
         sUv = (sUv - 0.5) / max(scale, 0.22) + 0.5;
     } else if (uCode == 23) { // 3D Perspective tilt
         float tiltX = (uP1 - 0.5) * 0.85 * fxI;
@@ -263,8 +319,9 @@ void main() {
         float ray = smoothstep(0.14, 0.0, sweep);
         color += vec3(0.65, 0.25, 1.0) * ray * fxI * 0.9;
     } else if (uCode == 9) { // Retro Rays
-        float angle = atan(uv.y - 0.5, uv.x - 0.5);
-        float rays = pow(0.5 + 0.5 * sin(angle * 10.0 + uTimeSec * 2.5), 3.0);
+        vec2 rVec = uv - 0.5;
+        float angle = (length(rVec) > 0.0001) ? atan(rVec.y, rVec.x) : 0.0;
+        float rays = pow(max(0.5 + 0.5 * sin(angle * 10.0 + uTimeSec * 2.5), 0.0001), 3.0);
         color += vec3(1.0, 0.52, 0.22) * rays * fxI * 0.45;
     } else if (uCode == 10) { // LED Matrix
         vec2 cells = floor(uv * vec2(44.0, 26.0)) / vec2(44.0, 26.0);
@@ -348,7 +405,7 @@ void main() {
         color += color * pulse * uP1 * 0.45 * fxI;
     } else if (uCode == 29) { // Audio Beat Flash
         float bpm = 60.0 + uP2 * 120.0;
-        float beat = pow(0.5 + 0.5 * sin(uTimeSec * bpm * 0.10472), 4.0);
+        float beat = pow(max(0.5 + 0.5 * sin(uTimeSec * bpm * 0.10472), 0.0001), 4.0);
         color = clamp(color * (1.0 + beat * uP1 * 0.85 * fxI), 0.0, 1.0);
     } else if (uCode == 30) { // Luma Fade
         float luma = dot(color, vec3(0.299, 0.587, 0.114));
@@ -360,6 +417,11 @@ void main() {
         float rnd = hash12(cell);
         float spark = step(1.0 - uP1 * 0.35, rnd) * smoothstep(0.28, 0.02, length(f));
         color += vec3(1.0, 0.84, 0.38) * spark * fxI * 1.1;
+    } else if (uCode == 32) { // Catalog Time Slice strip offset
+        float slices = 1.0 + floor(uP1 * 9.0 + 0.5);
+        float idx = floor(clamp(uv.x, 0.0, 0.999) * slices);
+        float lag = ((idx / max(slices, 1.0)) - 0.5) * (0.02 + uP2 * 0.05) * fxI;
+        color = mix(color, texture2D(uTexSampler, clamp(uv + vec2(lag, 0.0), 0.001, 0.999)).rgb, fxI);
     }
 
     gl_FragColor = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);

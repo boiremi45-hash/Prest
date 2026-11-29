@@ -55,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -860,6 +861,7 @@ fun TimesliceToolSheet(
 ) {
     var localSettings by remember(clip.id) { mutableStateOf(clip.timeslice) }
     var isSliding by remember(clip.id) { mutableStateOf(false) }
+    val latestSettings by rememberUpdatedState(localSettings)
     LaunchedEffect(clip.timeslice) {
         if (!isSliding) {
             localSettings = clip.timeslice
@@ -1110,13 +1112,13 @@ fun TimesliceToolSheet(
                         sliderTag = "timeslice_capcut_amount_slider",
                         onValueChange = { v ->
                             isSliding = true
-                            val next = localSettings.copy(capcutAmount = v.coerceIn(0f, 100f))
+                            val next = latestSettings.copy(capcutAmount = v.coerceIn(0f, 100f))
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
                         onValueChangeFinished = {
                             isSliding = false
-                            onUpdateTimeslice(localSettings, true)
+                            onUpdateTimeslice(latestSettings, true)
                         },
                     )
 
@@ -1129,13 +1131,13 @@ fun TimesliceToolSheet(
                         sliderTag = "timeslice_capcut_speed_slider",
                         onValueChange = { v ->
                             isSliding = true
-                            val next = localSettings.copy(capcutSpeed = v.coerceIn(0f, 100f))
+                            val next = latestSettings.copy(capcutSpeed = v.coerceIn(0f, 100f))
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
                         onValueChangeFinished = {
                             isSliding = false
-                            onUpdateTimeslice(localSettings, true)
+                            onUpdateTimeslice(latestSettings, true)
                         },
                     )
 
@@ -1148,13 +1150,13 @@ fun TimesliceToolSheet(
                         sliderTag = "timeslice_capcut_rotate_slider",
                         onValueChange = { v ->
                             isSliding = true
-                            val next = localSettings.copy(capcutRotateDeg = v.coerceIn(-20f, 20f))
+                            val next = latestSettings.copy(capcutRotateDeg = v.coerceIn(-20f, 20f))
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
                         onValueChangeFinished = {
                             isSliding = false
-                            onUpdateTimeslice(localSettings, true)
+                            onUpdateTimeslice(latestSettings, true)
                         },
                     )
 
@@ -1168,13 +1170,13 @@ fun TimesliceToolSheet(
                         onValueChange = { v ->
                             isSliding = true
                             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.3f, 0.5f)
-                            val next = localSettings.copy(capcutStretchDurationSec = snapped)
+                            val next = latestSettings.copy(capcutStretchDurationSec = snapped)
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
                         onValueChangeFinished = {
                             isSliding = false
-                            onUpdateTimeslice(localSettings, true)
+                            onUpdateTimeslice(latestSettings, true)
                         },
                     )
                 }
@@ -1265,7 +1267,8 @@ fun TimesliceToolSheet(
                         readout = "${localSettings.clampedSliceCount()}",
                         sliderTag = "timeslice_slice_count_slider",
                         onValueChange = { v ->
-                            val next = localSettings.copy(
+                            isSliding = true
+                            val next = latestSettings.copy(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
                                 sliceCount = v.roundToInt().coerceIn(1, 10),
@@ -1273,7 +1276,10 @@ fun TimesliceToolSheet(
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
                     )
 
                     // Slice Angle: 0° to 360° (default 0°, 0=Vertical, 90=Horizontal)
@@ -1290,7 +1296,8 @@ fun TimesliceToolSheet(
                             },
                         sliderTag = "timeslice_slice_angle_slider",
                         onValueChange = { v ->
-                            val next = localSettings.copy(
+                            isSliding = true
+                            val next = latestSettings.copy(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
                                 sliceAngleDeg = v.roundToInt().coerceIn(0, 360).toFloat(),
@@ -1298,7 +1305,10 @@ fun TimesliceToolSheet(
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
                     )
 
                     // Frame Interval: 0 to 10 (default 2)
@@ -1310,7 +1320,8 @@ fun TimesliceToolSheet(
                         readout = "${localSettings.clampedFrameInterval()}f",
                         sliderTag = "timeslice_frame_interval_slider",
                         onValueChange = { v ->
-                            val next = localSettings.copy(
+                            isSliding = true
+                            val next = latestSettings.copy(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
                                 frameInterval = v.roundToInt().coerceIn(0, 10),
@@ -1318,7 +1329,10 @@ fun TimesliceToolSheet(
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
                     )
 
                     // Frame Offset: 0 to 100 (default 25)
@@ -1330,7 +1344,8 @@ fun TimesliceToolSheet(
                         readout = "${localSettings.clampedFrameOffset()}f",
                         sliderTag = "timeslice_frame_offset_slider",
                         onValueChange = { v ->
-                            val next = localSettings.copy(
+                            isSliding = true
+                            val next = latestSettings.copy(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
                                 frameOffset = v.roundToInt().coerceIn(0, 100),
@@ -1338,10 +1353,13 @@ fun TimesliceToolSheet(
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
                     )
 
-                    // Feather: 0.00 to 1.00 (default 0.50)
+                    // Feather: 0.00 to 1.00 (default 0.10, 0 = sharp)
                     TimesliceParamSlider(
                         label = "Feather",
                         value = localSettings.clampedFeather(),
@@ -1350,8 +1368,9 @@ fun TimesliceToolSheet(
                         readout = String.format(Locale.US, "%.2f", localSettings.clampedFeather()),
                         sliderTag = "timeslice_feather_slider",
                         onValueChange = { v ->
+                            isSliding = true
                             val snapped = ((v * 100f).roundToInt() / 100f).coerceIn(0f, 1f)
-                            val next = localSettings.copy(
+                            val next = latestSettings.copy(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
                                 sliceFeather = snapped,
@@ -1359,7 +1378,10 @@ fun TimesliceToolSheet(
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
                     )
                 }
             }
@@ -1476,7 +1498,7 @@ private fun TimesliceParamSlider(
         }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
+            onValueChange = { onValueChange(it.coerceIn(range.start, range.endInclusive)) },
             onValueChangeFinished = onValueChangeFinished,
             valueRange = range,
             steps = steps,

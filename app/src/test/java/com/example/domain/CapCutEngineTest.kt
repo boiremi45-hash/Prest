@@ -559,7 +559,7 @@ class CapCutEngineTest {
         assertEquals(0f, viral.clampedAngleDeg(), 0.01f)
         assertEquals(2, viral.clampedFrameInterval())
         assertEquals(25, viral.clampedFrameOffset())
-        assertEquals(0.50f, viral.clampedFeather(), 0.001f)
+        assertEquals(0.10f, viral.clampedFeather(), 0.001f)
         assertTrue(!viral.animate)
 
         // Frame time formula: T + (i * FrameInterval + FrameOffset) * frameDurationMs at 30fps
@@ -608,7 +608,7 @@ class CapCutEngineTest {
         assertEquals(0f, migratedTs.clampedAngleDeg(), 0.01f)
         assertEquals(2, migratedTs.clampedFrameInterval())
         assertEquals(25, migratedTs.clampedFrameOffset())
-        assertEquals(0.50f, migratedTs.clampedFeather(), 0.001f)
+        assertEquals(0.10f, migratedTs.clampedFeather(), 0.001f)
     }
 
     @Test
@@ -1015,6 +1015,37 @@ class CapCutEngineTest {
         assertEquals(360 to 24, com.example.data.model.PreviewQuality.AUTO.effectiveProxySpec(autoDroppedToLow = true))
         assertEquals(360 to 24, com.example.data.model.PreviewQuality.LOW.effectiveProxySpec(autoDroppedToLow = false))
         assertEquals(720 to 30, com.example.data.model.PreviewQuality.HIGH.effectiveProxySpec(autoDroppedToLow = true))
+    }
+
+    @Test
+    fun exportDimensions_enforceStrictEvenWidthAndHeightAcrossAllResolutionsAndAspects() {
+        val heights = listOf(480, 720, 1080, 2160)
+        val ratios = listOf(1f, 16f / 9f, 9f / 16f, 4f / 5f)
+        for (h in heights) {
+            for (r in ratios) {
+                val (evenW, evenH) = com.example.domain.video.VideoEffectsEngine.computeEvenExportDimensions(
+                    targetShortOrHeight = h,
+                    aspectRatio = r,
+                )
+                assertTrue("Expected even width for h=$h r=$r, got $evenW", evenW % 2 == 0 && evenW >= 240)
+                assertTrue("Expected even height for h=$h r=$r, got $evenH", evenH % 2 == 0 && evenH >= 240)
+            }
+        }
+    }
+
+    @Test
+    fun exportEffectWarningTracker_recordsDeduplicatesAndDrainsWarningsCleanly() {
+        val tracker = com.example.domain.video.ExportEffectWarningTracker
+        tracker.reset()
+        assertEquals(null, tracker.drainWarnings())
+
+        tracker.recordSkippedEffect("Delay Glitch")
+        tracker.recordSkippedEffect("Delay Glitch")
+        tracker.recordSkippedEffect("Time Slice")
+        val summary = tracker.drainWarnings()
+        assertTrue(summary != null && summary.contains("Delay Glitch") && summary.contains("Time Slice"))
+        // Subsequent drain must be empty
+        assertEquals(null, tracker.drainWarnings())
     }
 }
 

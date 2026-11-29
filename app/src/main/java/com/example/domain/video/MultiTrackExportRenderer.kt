@@ -239,7 +239,7 @@ object MultiTrackExportRenderer {
                         CanvasFitMode.STRETCH -> safeH / bh
                     }
 
-                    val userScale = (eval.zoomPercent / 100f).coerceIn(0.25f, 5f) * clip.crop.scaleCrop
+                    val userScale = (eval.zoomPercent / 100f).coerceIn(0.10f, 5f) * clip.crop.scaleCrop
                     val mirrorX = if (clip.transform.mirrorHorizontal) -1f else 1f
                     val flipY = if (clip.transform.flipVertical) -1f else 1f
                     val sxExtra = if (clip.transform.scaleXLinked) 1f else (clip.transform.scaleXPercent / 100f).coerceIn(0.2f, 4f)
@@ -272,6 +272,9 @@ object MultiTrackExportRenderer {
                 inputSurface.setPresentationTime(f * stepNs)
                 inputSurface.swapBuffers()
                 drain(false)
+                if (f > 0 && f % 30 == 0) {
+                    frameCaches.values.forEach { it.evictAll() }
+                }
 
                 if (f % 3 == 0 || f == totalFrames - 1) {
                     onProgress((frac * 100f).roundToInt().coerceIn(0, 100))

@@ -196,12 +196,13 @@ object VideoEffectsEngine {
         targetHeight: Int = 540,
         targetFps: Int = 30,
     ): List<Effect> {
-        val safeProxyH = ((targetHeight.coerceIn(240, 1080)) / 2) * 2
+        val safeProxyH = ((targetHeight.coerceIn(240, 720)) / 2) * 2
         val safeProxyFps = targetFps.coerceIn(12, 30)
         if (bypass) {
+            val evenProxyW = (((safeProxyH * 16f / 9f).roundToInt().coerceIn(240, 1280)) / 2) * 2
             return listOf(
                 FrameDropEffect.createDefaultFrameDropEffect(safeProxyFps.toFloat()),
-                Presentation.createForHeight(safeProxyH),
+                Presentation.createForWidthAndHeight(evenProxyW, safeProxyH, Presentation.LAYOUT_SCALE_TO_FIT),
             )
         }
         return buildPipelineEffects(
@@ -486,7 +487,7 @@ object VideoEffectsEngine {
                 } else 0f
 
                 if (includeClipTransformInGl) {
-                    val zoomScale = ((eval.zoomPercent / 100f).coerceIn(0.25f, 3.8f) + cutPunch) *
+                    val zoomScale = ((eval.zoomPercent / 100f).coerceIn(0.10f, 3.8f) + cutPunch) *
                         activeClip.crop.scaleCrop * stabilizeZoom
                     val mirrorX = if (activeClip.transform.mirrorHorizontal) -1f else 1f
                     val flipY = if (activeClip.transform.flipVertical) -1f else 1f
@@ -668,17 +669,43 @@ object VideoEffectsEngine {
                 }
                 pipeline.add(Presentation.createForWidthAndHeight((customW / 2) * 2, (customH / 2) * 2, layout))
             } else if (targetHeight != null && targetHeight > 0) {
-                if (exportConfig?.canvasFitMode == CanvasFitMode.STRETCH) {
-                    val ratio = exportConfig.aspectPreset.ratio.coerceIn(0.3f, 3f)
-                    val outW = (((targetHeight * ratio).roundToInt().coerceIn(240, 3840)) / 2) * 2
-                    pipeline.add(Presentation.createForWidthAndHeight(outW, (targetHeight / 2) * 2, Presentation.LAYOUT_STRETCH_TO_FIT))
+                val safeAspect = (exportConfig?.aspectPreset ?: AspectPreset.RATIO_9_16).ratio.coerceIn(0.3f, 3f)
+                val (evenW, evenH) = computeEvenExportDimensions(
+                    targetShortOrHeight = targetHeight,
+                    aspectRatio = safeAspect,
+                    clipWidth = activeClip.width,
+                    clipHeight = activeClip.height,
+                )
+                val layout = if (exportConfig?.canvasFitMode == CanvasFitMode.STRETCH) {
+                    Presentation.LAYOUT_STRETCH_TO_FIT
                 } else {
-                    pipeline.add(Presentation.createForHeight(targetHeight))
+                    Presentation.LAYOUT_SCALE_TO_FIT
                 }
+                pipeline.add(Presentation.createForWidthAndHeight(evenW, evenH, layout))
             }
         }
 
         return pipeline
+    }
+
+    fun computeEvenExportDimensions(
+        targetShortOrHeight: Int,
+        aspectRatio: Float,
+        clipWidth: Int = 1080,
+        clipHeight: Int = 1920,
+    ): Pair<Int, Int> {
+        val ratio = aspectRatio.coerceIn(0.3f, 3f)
+        val clampedH = targetShortOrHeight.coerceIn(240, 3840)
+        val rawH = if (ratio >= 1f) {
+            clampedH
+        } else {
+            // For portrait exports (e.g. 9:16), interpret targetHeight cleanly while preserving even WxH
+            clampedH
+        }
+        val evenH = (rawH / 2) * 2
+        val targetRatio = if (ratio > 0f) ratio else (clipWidth.coerceAtLeast(240).toFloat() / clipHeight.coerceAtLeast(240).toFloat())
+        val evenW = (((evenH * targetRatio).roundToInt().coerceIn(240, 3840)) / 2) * 2
+        return evenW.coerceAtLeast(240) to evenH.coerceAtLeast(240)
     }
 
     private class CustomTypefaceSpan(private val typeface: Typeface) : MetricAffectingSpan() {

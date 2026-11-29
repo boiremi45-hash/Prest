@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -315,12 +316,12 @@ fun CapCutTimelineArea(
                 }
         }
 
-        LaunchedEffect(playheadMs, pxPerSec, totalDurationMs, hScrollState.maxValue) {
+        LaunchedEffect(playheadMs, pxPerSec, totalDurationMs, maxTimelineScrollPx) {
             if (!hScrollState.isScrollInProgress) {
                 val target = ((playheadMs.coerceIn(0L, totalDurationMs) / 1000f) * pxPerSec)
                     .roundToInt()
                     .coerceIn(0, maxTimelineScrollPx)
-                if (abs(hScrollState.value - target) > 1) {
+                if (abs(hScrollState.value - target) > 2) {
                     hScrollState.scrollTo(target)
                 }
             }
@@ -476,7 +477,7 @@ fun CapCutTimelineArea(
                         .clipToBounds()
                         .padding(bottom = 10.dp),
                 ) {
-                    // 1. Time Ruler row (strictly aligned with pixelsPerSecond across full duration)
+                    // 1. Time Ruler row (drawn purely in Canvas draw-phase so hScrollState.value NEVER recomposes tracks!)
                     val minLabelGapPx = with(density) { 48.dp.toPx() }
                     val secStep = remember(pxPerSec, minLabelGapPx) {
                         listOf(1, 2, 5, 10, 15, 30, 60).firstOrNull { it * pxPerSec >= minLabelGapPx } ?: 60
@@ -484,8 +485,13 @@ fun CapCutTimelineArea(
                     val maxTimelineSec = remember(totalDurationMs) {
                         ((totalDurationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
                     }
-                    val visStartPx = hScrollState.value - 80f
-                    val visEndPx = hScrollState.value + viewportWidthPx + 80f
+                    val rulerTextPaint = remember(density) {
+                        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = android.graphics.Color.argb(200, 180, 188, 204)
+                            textSize = with(density) { 9.sp.toPx() }
+                            textAlign = android.graphics.Paint.Align.CENTER
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .width(scrollableWidthDp)
@@ -494,28 +500,30 @@ fun CapCutTimelineArea(
                             .background(ObsidianBackground),
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            for (s in 0..maxTimelineSec) {
+                            val scrollX = hScrollState.value.toFloat()
+                            val visStartPx = scrollX - 80f
+                            val visEndPx = scrollX + viewportWidthPx + 80f
+                            val majorTickH = 10.dp.toPx()
+                            val minorTickH = 5.dp.toPx()
+                            val tickStrokeW = 1.dp.toPx()
+                            val labelBaselineY = 12.dp.toPx()
+                            val startSec = (((visStartPx - halfViewportPx) / pxPerSec).toInt() - 1).coerceAtLeast(0)
+                            val endSec = (((visEndPx - halfViewportPx) / pxPerSec).toInt() + 1).coerceAtMost(maxTimelineSec)
+                            for (s in startSec..endSec) {
                                 val x = halfViewportPx + s * pxPerSec
-                                if (x in visStartPx..visEndPx) {
-                                    val major = s % secStep == 0
-                                    drawLine(
-                                        color = Color.White.copy(alpha = if (major) 0.55f else 0.22f),
-                                        start = Offset(x, size.height - if (major) 10.dp.toPx() else 5.dp.toPx()),
-                                        end = Offset(x, size.height),
-                                        strokeWidth = 1.dp.toPx(),
-                                    )
-                                }
-                            }
-                        }
-                        for (s in 0..maxTimelineSec step secStep) {
-                            val xPx = halfViewportPx + s * pxPerSec
-                            if (xPx in visStartPx..visEndPx) {
-                                key("ruler_$s") {
-                                    Text(
-                                        text = formatRulerSeconds(s),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                        color = TextSecondary,
-                                        modifier = Modifier.offset { IntOffset((xPx - 14f).roundToInt(), 4) },
+                                val major = s % secStep == 0
+                                drawLine(
+                                    color = Color.White.copy(alpha = if (major) 0.55f else 0.22f),
+                                    start = Offset(x, size.height - if (major) majorTickH else minorTickH),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = tickStrokeW,
+                                )
+                                if (major) {
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        formatRulerSeconds(s),
+                                        x,
+                                        labelBaselineY,
+                                        rulerTextPaint,
                                     )
                                 }
                             }
@@ -675,6 +683,7 @@ fun CapCutTimelineArea(
                                                             latestOnSelectClip(clip.id)
                                                             latestOnScrubStart()
                                                             latestOnUpdatePlayhead(span.startMs)
+                                                            latestOnScrubEnd()
                                                         }
                                                     }
                                                     .pointerInput(clip.id) {
