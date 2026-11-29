@@ -57,8 +57,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
-import com.example.data.model.FfxPreset
 import com.example.domain.video.ExportCodec
 import com.example.domain.video.ExportConfig
 import com.example.domain.video.ExportResolution
@@ -91,7 +91,7 @@ private val FRAME_RATES = listOf(24, 25, 30, 50, 60)
 fun ExportModalSheet(
     video: VideoMetadata,
     timelineDurationMs: Long,
-    preset: FfxPreset,
+    preset: CcPreset,
     exportState: ExportUiState,
     aspectPreset: com.example.data.model.AspectPreset = com.example.data.model.AspectPreset.RATIO_16_9,
     projectResolution: String = "1080p",

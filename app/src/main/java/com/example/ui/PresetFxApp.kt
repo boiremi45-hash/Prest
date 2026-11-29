@@ -75,8 +75,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
-import com.example.data.model.FfxPreset
 import com.example.data.repository.PresetRepository
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoExportManager
@@ -205,25 +205,32 @@ fun LunaApp() {
         )
     }
 
-    val ffxImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri ->
-            if (uri != null) {
-                viewModel.importFfxFromUri(context, uri) {
-                    navigateTop(EditorRoute)
+    var shouldNavigateEditorOnImport by remember { mutableStateOf(false) }
+    val xmlCcImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            val goEditor = shouldNavigateEditorOnImport
+            shouldNavigateEditorOnImport = false
+            if (uris.isNotEmpty()) {
+                viewModel.importXmlCcsFromUris(
+                    context = context,
+                    uris = uris,
+                    applyLastToClip = goEditor,
+                ) {
+                    if (goEditor) navigateTop(EditorRoute)
                 }
             }
         },
     )
 
-    var pendingFfxDownload by remember { mutableStateOf<FfxPreset?>(null) }
-    val ffxSaveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    var pendingCcShare by remember { mutableStateOf<CcPreset?>(null) }
+    val xmlCcSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/xml"),
         onResult = { destUri ->
-            val preset = pendingFfxDownload
-            pendingFfxDownload = null
+            val preset = pendingCcShare
+            pendingCcShare = null
             if (destUri != null && preset != null) {
-                viewModel.writeFfxDescriptorToUri(context, preset, destUri)
+                viewModel.writeXmlCcToUri(context, preset, destUri)
             }
         },
     )
@@ -322,7 +329,10 @@ fun LunaApp() {
                                 navigateTop(EditorRoute)
                             },
                             onNavigateLibrary = { navigateTop(LibraryRoute) },
-                            onImportFfxClick = { ffxImportLauncher.launch(arrayOf("*/*")) },
+                            onImportCcClick = {
+                                shouldNavigateEditorOnImport = false
+                                xmlCcImportLauncher.launch(arrayOf("*/*"))
+                            },
                         )
                     }
 
@@ -330,7 +340,15 @@ fun LunaApp() {
                         EditorRouteHost(
                             viewModel = viewModel,
                             presetsState = presetsState,
-                            onImportFfxOrCube = { ffxImportLauncher.launch(arrayOf("*/*")) },
+                            onImportCc = {
+                                shouldNavigateEditorOnImport = false
+                                xmlCcImportLauncher.launch(arrayOf("*/*"))
+                            },
+                            onShareCcXml = { cc ->
+                                pendingCcShare = cc
+                                val cleanBase = cc.fileName.substringBeforeLast('.').ifBlank { "luna_cc" }
+                                xmlCcSaveLauncher.launch("$cleanBase.xml")
+                            },
                             onSaveCopyAs = { record ->
                                 pendingVideoSaveCopy = record
                                 mp4SaveCopyLauncher.launch(record.outputFileName)
@@ -348,21 +366,21 @@ fun LunaApp() {
                         LibraryScreen(
                             presetsState = presetsState,
                             activePresetId = activePreset.id,
-                            onImportFfxClick = { ffxImportLauncher.launch(arrayOf("*/*")) },
+                            onImportCcClick = {
+                                shouldNavigateEditorOnImport = false
+                                xmlCcImportLauncher.launch(arrayOf("*/*"))
+                            },
                             onApplyPreset = { preset ->
                                 viewModel.applyPreset(preset)
                                 navigateTop(EditorRoute)
                             },
                             onToggleFavorite = { viewModel.toggleFavorite(it) },
-                            onSavePreset = { preset, isNew -> viewModel.saveOrCreatePreset(preset, isNew) },
-                            onExportFfxFile = { preset ->
-                                pendingFfxDownload = preset
-                                val fileName = if (preset.fileName.endsWith(".ffx", ignoreCase = true)) {
-                                    preset.fileName
-                                } else {
-                                    "${preset.fileName}.ffx"
-                                }
-                                ffxSaveLauncher.launch(fileName)
+                            onRenamePreset = { cc, newName -> viewModel.renameCcPreset(cc, newName) },
+                            onDuplicatePreset = { cc -> viewModel.duplicateCcPreset(cc) },
+                            onExportXmlFile = { preset ->
+                                pendingCcShare = preset
+                                val cleanBase = preset.fileName.substringBeforeLast('.').ifBlank { "luna_cc" }
+                                xmlCcSaveLauncher.launch("$cleanBase.xml")
                             },
                             onDeletePreset = { viewModel.deletePreset(it) },
                             onSeedStarterPack = { viewModel.seedStarterPackIfEmpty() },
@@ -474,7 +492,7 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onUpdateAdjust: (com.example.data.model.AdjustSettings) -> Unit = viewModel::updateAdjust
     val onAutoAdjust: () -> Unit = viewModel::applySmartAutoAdjust
     val onResetAdjust: () -> Unit = viewModel::resetAdjust
-    val onSelectPreset: (FfxPreset) -> Unit = viewModel::applyPreset
+    val onSelectPreset: (CcPreset) -> Unit = viewModel::applyPreset
     val onChangeFilterIntensity: (Float) -> Unit = viewModel::setFilterIntensity
     val onUpdateOverlay: (com.example.data.model.OverlayTrackItem) -> Unit = viewModel::updateOverlay
     val onSplitOverlay: (String) -> Unit = viewModel::splitOverlayAtPlayhead
@@ -520,9 +538,16 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onResetEffectParams: (String) -> Unit = viewModel::resetEffectParams
     val onToggleEffectFavorite: (String) -> Unit = viewModel::toggleEffectFavorite
     val onSetFitPresetToClip: (Boolean) -> Unit = viewModel::setFitPresetToClip
-    val onApplyPresetWithFit: (FfxPreset) -> Unit = viewModel::applyPresetWithFit
-    val onTogglePresetFavorite: (FfxPreset) -> Unit = viewModel::toggleFavorite
-    val onSetPresetFolder: (FfxPreset, String) -> Unit = viewModel::setPresetFolder
+    val onApplyPresetWithFit: (CcPreset) -> Unit = viewModel::applyPresetWithFit
+    val onTogglePresetFavorite: (CcPreset) -> Unit = viewModel::toggleFavorite
+    val onSetPresetFolder: (CcPreset, String) -> Unit = viewModel::setPresetFolder
+    val onToggleCcEnabled: () -> Unit = viewModel::toggleCcEnabled
+    val onUpdateClipCcLive: (CcPreset, Float, Boolean) -> Unit = viewModel::updateSelectedClipCcLive
+    val onSaveClipCc: (String, String, Boolean, CcPreset?, Float?) -> Unit = viewModel::saveSelectedClipCc
+    val onRemoveClipCc: () -> Unit = viewModel::removeCcFromSelectedClip
+    val onRenameCc: (CcPreset, String) -> Unit = viewModel::renameCcPreset
+    val onDuplicateCc: (CcPreset) -> Unit = viewModel::duplicateCcPreset
+    val onDeleteCc: (String) -> Unit = viewModel::deletePreset
     val onApplyCompositionSettings: (com.example.data.model.AspectPreset, Int, Int, String, Int, Long) -> Unit = viewModel::applyCompositionSettings
     val onFlipSelectedHorizontal: () -> Unit = viewModel::flipSelectedHorizontal
     val onFlipSelectedVertical: () -> Unit = viewModel::flipSelectedVertical
@@ -539,8 +564,9 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
 @Composable
 private fun EditorRouteHost(
     viewModel: StudioViewModel,
-    presetsState: UiState<List<FfxPreset>>,
-    onImportFfxOrCube: () -> Unit,
+    presetsState: UiState<List<CcPreset>>,
+    onImportCc: () -> Unit,
+    onShareCcXml: (CcPreset) -> Unit,
     onSaveCopyAs: (ExportRecord) -> Unit,
     onNavigateBackHome: () -> Unit,
 ) {
@@ -697,7 +723,7 @@ private fun EditorRouteHost(
             pendingAudioTargetTrack = slotIdx
             audioPickerLauncher.launch(arrayOf("audio/*"))
         },
-        onImportFfxOrCube = onImportFfxOrCube,
+        onImportCc = onImportCc,
         onSelectClip = bindings.onSelectClip,
         onSelectOverlay = bindings.onSelectOverlay,
         onSelectEffectLayer = bindings.onSelectEffectLayer,
@@ -839,6 +865,14 @@ private fun EditorRouteHost(
         onTogglePresetFavorite = bindings.onTogglePresetFavorite,
         onSetPresetFolder = bindings.onSetPresetFolder,
         onImportMultiplePresets = { multiPresetImportLauncher.launch(arrayOf("*/*")) },
+        onToggleCcEnabled = bindings.onToggleCcEnabled,
+        onUpdateClipCcLive = bindings.onUpdateClipCcLive,
+        onSaveClipCc = bindings.onSaveClipCc,
+        onRemoveClipCc = bindings.onRemoveClipCc,
+        onRenameCc = bindings.onRenameCc,
+        onDuplicateCc = bindings.onDuplicateCc,
+        onShareCcXml = onShareCcXml,
+        onDeleteCc = bindings.onDeleteCc,
         onApplyCompositionSettings = bindings.onApplyCompositionSettings,
         onFlipSelectedHorizontal = bindings.onFlipSelectedHorizontal,
         onFlipSelectedVertical = bindings.onFlipSelectedVertical,

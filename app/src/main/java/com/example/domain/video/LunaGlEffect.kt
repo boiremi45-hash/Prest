@@ -41,6 +41,7 @@ data class CapCutGhostWindow(
 data class LunaShaderParams(
     val bypass: Boolean = false,
     val adjust: AdjustSettings = AdjustSettings(),
+    val presetBrightness: Float = 0f,
     val presetExposure: Float = 0f,
     val presetContrast: Float = 0f,
     val presetSaturation: Float = 0f,
@@ -50,6 +51,7 @@ data class LunaShaderParams(
     val presetVignette: Float = 0f,
     val presetGlow: Float = 0f,
     val presetGrain: Float = 0f,
+    val presetBlur: Float = 0f,
     val effectLayers: List<VideoEffectLayer> = emptyList(),
     val keyframes: List<KeyframeNode> = emptyList(),
     val baseTransform: TransformSettings = TransformSettings(),
@@ -326,7 +328,7 @@ private class LunaShaderProgram(
             program.setFloatsUniform("uTexelSize", floatArrayOf(1f / width, 1f / height))
             program.setFloatUniform("uBypass", if (params.bypass) 1f else 0f)
 
-            val bright = ((evaluated.brightness / 50f) * 0.45f + params.presetExposure * 0.4f).coerceIn(-0.9f, 0.9f)
+            val bright = ((evaluated.brightness / 50f) * 0.45f + (params.presetExposure + params.presetBrightness) * 0.4f).coerceIn(-0.9f, 0.9f)
             val contr = (1f + (evaluated.contrast / 50f) * 0.65f + params.presetContrast * 0.6f).coerceIn(0.25f, 2.2f)
             val sat = (1f + (evaluated.saturation / 50f) * 0.9f + (params.presetSaturation / 100f)).coerceIn(0f, 2.5f)
             val hueRad = ((params.adjust.hue / 50f) * 0.9f + params.presetHueDeg * 0.01745f)
@@ -345,6 +347,7 @@ private class LunaShaderProgram(
             program.setFloatUniform("uVignette", vignetteAmt)
             program.setFloatUniform("uGrain", grainAmt)
             program.setFloatUniform("uGlow", params.presetGlow)
+            program.setFloatUniform("uPresetBlur", params.presetBlur.coerceIn(0f, 25f))
             program.setFloatUniform("uOpacity", (evaluated.opacity * params.opacityScale).coerceIn(0.05f, 1f))
 
             program.setIntUniform("uEffectCode", activeFx?.type?.code ?: 0)
@@ -468,6 +471,7 @@ uniform float uSharpen;
 uniform float uVignette;
 uniform float uGrain;
 uniform float uGlow;
+uniform float uPresetBlur;
 uniform float uOpacity;
 
 uniform int uEffectCode;
@@ -576,6 +580,16 @@ void main() {
     // 4. Blur Effect (code=3) or Motion Blur
     if (uEffectCode == 3 && fxI > 0.02) {
         vec2 d = uTexelSize * (1.5 + fxI * 7.5);
+        vec3 acc = color;
+        acc += texture2D(uTexSampler, clamp(sampleUv + vec2(d.x, 0.0), 0.001, 0.999)).rgb;
+        acc += texture2D(uTexSampler, clamp(sampleUv - vec2(d.x, 0.0), 0.001, 0.999)).rgb;
+        acc += texture2D(uTexSampler, clamp(sampleUv + vec2(0.0, d.y), 0.001, 0.999)).rgb;
+        acc += texture2D(uTexSampler, clamp(sampleUv - vec2(0.0, d.y), 0.001, 0.999)).rgb;
+        acc += texture2D(uTexSampler, clamp(sampleUv + vec2(d.x, d.y), 0.001, 0.999)).rgb;
+        acc += texture2D(uTexSampler, clamp(sampleUv + vec2(-d.x, d.y), 0.001, 0.999)).rgb;
+        color = acc / 7.0;
+    } else if (uPresetBlur > 0.15) {
+        vec2 d = uTexelSize * (0.6 + uPresetBlur * 0.42);
         vec3 acc = color;
         acc += texture2D(uTexSampler, clamp(sampleUv + vec2(d.x, 0.0), 0.001, 0.999)).rgb;
         acc += texture2D(uTexSampler, clamp(sampleUv - vec2(d.x, 0.0), 0.001, 0.999)).rgb;

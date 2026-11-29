@@ -18,6 +18,7 @@ import androidx.media3.transformer.VideoEncoderSettings
 import com.example.data.model.AdjustSettings
 import com.example.data.model.AspectPreset
 import com.example.data.model.CanvasFitMode
+import com.example.data.model.CcPreset
 import com.example.data.model.ClipAnimationType
 import com.example.data.model.MaskShape
 import com.example.data.model.StabilizeMode
@@ -120,18 +121,9 @@ object ProxyEffectPreviewCache {
                 tr.type != TransitionType.NONE && localB in -tr.durationMs..(clip.timelineDurationMs() + tr.durationMs)
             }
 
-        val hasPreset = snapshot.filterIntensity > 0.01f && (
-            !snapshot.activePreset.lutData.isNullOrBlank() ||
-                abs(snapshot.activePreset.exposure) > 0.01 ||
-                abs(snapshot.activePreset.contrast) > 0.01 ||
-                abs(snapshot.activePreset.saturation) > 0.01 ||
-                abs(snapshot.activePreset.temperature) > 0.01 ||
-                abs(snapshot.activePreset.tint) > 0.01 ||
-                snapshot.activePreset.vignetteIntensity > 0.01 ||
-                snapshot.activePreset.glowIntensity > 0.01 ||
-                snapshot.activePreset.grainAmount > 0.01 ||
-                snapshot.activePreset.shakeIntensity > 0.01
-            )
+        val effectiveCc = snapshot.effectiveCcFor(clip)
+        val effectiveCcInt = snapshot.effectiveCcIntensityFor(clip)
+        val hasPreset = effectiveCc != null && effectiveCcInt > 0.01f && effectiveCc.hasAnyVisualEffect()
 
         val hasClipFx = clip.adjust != AdjustSettings() ||
             clip.stabilize != StabilizeMode.OFF ||
@@ -148,7 +140,7 @@ object ProxyEffectPreviewCache {
         }
 
         val sb = StringBuilder()
-        sb.append("v3|").append(src).append('|')
+        sb.append("v4|").append(src).append('|')
             .append(clip.effectiveTrimStartMs()).append('|')
             .append(clip.effectiveTrimEndMs()).append('|')
             .append(proxyHeight).append('x').append(proxyFps).append('|')
@@ -158,8 +150,27 @@ object ProxyEffectPreviewCache {
             .append(clip.motionBlur.hashCode()).append('|')
             .append(clip.mask.hashCode()).append('|')
             .append(clip.animation.hashCode()).append('|')
-            .append(snapshot.activePreset.id).append(':').append(snapshot.filterIntensity).append(':')
-            .append(snapshot.activePreset.lutData.hashCode()).append('|')
+            .append(snapshot.ccEnabled).append(':')
+            .append(effectiveCc?.id.orEmpty()).append(':')
+            .append(effectiveCcInt).append(':')
+            .append(effectiveCc?.brightness).append(':')
+            .append(effectiveCc?.exposure).append(':')
+            .append(effectiveCc?.contrast).append(':')
+            .append(effectiveCc?.saturation).append(':')
+            .append(effectiveCc?.temperature).append(':')
+            .append(effectiveCc?.tint).append(':')
+            .append(effectiveCc?.highlights).append(':')
+            .append(effectiveCc?.shadows).append(':')
+            .append(effectiveCc?.blurRadius).append(':')
+            .append(effectiveCc?.glowIntensity).append(':')
+            .append(effectiveCc?.vignetteIntensity).append(':')
+            .append(effectiveCc?.grainAmount).append(':')
+            .append(effectiveCc?.shakeIntensity).append(':')
+            .append(effectiveCc?.zoomPulse).append(':')
+            .append(effectiveCc?.rotationDegrees).append(':')
+            .append(effectiveCc?.curvesJson?.hashCode() ?: 0).append(':')
+            .append(effectiveCc?.hslJson?.hashCode() ?: 0).append(':')
+            .append(effectiveCc?.lutData?.hashCode() ?: 0).append('|')
 
         if (hasNodeTs) {
             sb.append("nodeTs:")
@@ -419,8 +430,8 @@ object ProxyEffectPreviewCache {
             overlays = emptyList(),
             texts = emptyList(),
             adjust = clip.adjust,
-            filterPreset = snapshot.activePreset,
-            filterIntensity = snapshot.filterIntensity,
+            filterPreset = snapshot.effectiveCcFor(clip) ?: CcPreset(),
+            filterIntensity = snapshot.effectiveCcIntensityFor(clip),
             config = proxyConfig,
             bones = snapshot.bones,
             includeClipTransformInGl = false,

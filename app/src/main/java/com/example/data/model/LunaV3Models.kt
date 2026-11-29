@@ -566,7 +566,7 @@ object PresetKeyframeStretchHelper {
      * or places them using a default 2000ms reference span clamped to targetClipDurationMs when fitToClip == false.
      */
     fun buildClipKeyframes(
-        preset: FfxPreset,
+        preset: CcPreset,
         targetClipDurationMs: Long,
         fitToClip: Boolean,
         referenceDurationMs: Long = 2_000L,

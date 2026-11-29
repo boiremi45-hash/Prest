@@ -6,6 +6,6 @@
     <string name="nav_exports">Exports</string>
     <string name="pick_video">Pick Video</string>
     <string name="export_video">Export MP4</string>
-    <string name="import_ffx">Import .ffx / .cube</string>
-    <string name="new_preset">New</string>
+    <string name="import_cc">+ Add XML CC</string>
+    <string name="new_preset">New CC</string>
 </resources>

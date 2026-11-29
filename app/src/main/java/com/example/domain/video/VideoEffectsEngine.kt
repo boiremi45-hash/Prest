@@ -35,8 +35,8 @@ import androidx.media3.transformer.Effects
 import com.example.data.model.AdjustSettings
 import com.example.data.model.AspectPreset
 import com.example.data.model.CanvasFitMode
+import com.example.data.model.CcPreset
 import com.example.data.model.ClipTimelineSpan
-import com.example.data.model.FfxPreset
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.MotionBlurSettings
 import com.example.data.model.OverlayTrackItem
@@ -188,7 +188,7 @@ object VideoEffectsEngine {
         overlays: List<OverlayTrackItem>,
         texts: List<TextTrackItem>,
         adjust: AdjustSettings,
-        filterPreset: FfxPreset,
+        filterPreset: CcPreset,
         filterIntensity: Float,
         shaderParamsProvider: () -> LunaShaderParams,
         bypass: Boolean,
@@ -233,7 +233,7 @@ object VideoEffectsEngine {
         overlays: List<OverlayTrackItem>,
         texts: List<TextTrackItem>,
         adjust: AdjustSettings,
-        filterPreset: FfxPreset,
+        filterPreset: CcPreset,
         filterIntensity: Float,
         config: ExportConfig,
         bones: List<RigBone> = emptyList(),
@@ -353,7 +353,7 @@ object VideoEffectsEngine {
     fun makeShaderParams(
         clip: VideoClipSegment,
         adjust: AdjustSettings,
-        filterPreset: FfxPreset,
+        filterPreset: CcPreset,
         filterIntensity: Float,
         effectLayers: List<VideoEffectLayer>,
         transitionWindows: List<TimedTransitionWindow>,
@@ -375,6 +375,7 @@ object VideoEffectsEngine {
         return LunaShaderParams(
             bypass = bypass,
             adjust = adjust,
+            presetBrightness = (filterPreset.brightness * fi).toFloat(),
             presetExposure = (filterPreset.exposure * fi).toFloat(),
             presetContrast = (filterPreset.contrast * fi).toFloat(),
             presetSaturation = (filterPreset.saturation * fi).toFloat(),
@@ -384,6 +385,7 @@ object VideoEffectsEngine {
             presetVignette = (filterPreset.vignetteIntensity * fi).toFloat(),
             presetGlow = (filterPreset.glowIntensity * fi).toFloat(),
             presetGrain = (filterPreset.grainAmount * fi).toFloat(),
+            presetBlur = (filterPreset.blurRadius * fi).toFloat(),
             effectLayers = effectLayers,
             keyframes = clip.keyframes,
             baseTransform = clip.transform,
@@ -427,7 +429,7 @@ object VideoEffectsEngine {
         overlays: List<OverlayTrackItem>,
         texts: List<TextTrackItem>,
         adjust: AdjustSettings,
-        filterPreset: FfxPreset,
+        filterPreset: CcPreset,
         filterIntensity: Float,
         shaderParamsProvider: () -> LunaShaderParams,
         includeClipTransformInGl: Boolean,
@@ -440,7 +442,7 @@ object VideoEffectsEngine {
     ): List<Effect> {
         val pipeline = mutableListOf<Effect>()
 
-        // 0. For Proxy Preview: downscale & limit FPS BEFORE GL shaders so FFX ON never runs at 1080p/4K!
+        // 0. For Proxy Preview: downscale & limit FPS BEFORE GL shaders so CC ON never runs at 1080p/4K!
         if (applyProxyDownscaleFirst) {
             if (targetFps != null && targetFps > 0) {
                 pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.coerceIn(1, 60).toFloat()))
@@ -527,15 +529,20 @@ object VideoEffectsEngine {
             }
         )
 
-        // 2. Hardware 3D LUT for .cube Preset AND/OR RGB Curves + Highlights/Shadows/HSL/ColorWheel
+        // 2. Hardware 3D LUT for .cube Preset AND/OR RGB Curves + Highlights/Shadows/HSL/ColorWheel + XML CC Curves/HSL
         val presetCube = if (filterPreset.lutSize >= 2 && filterPreset.lutData.isNotBlank()) {
             CubeLutParser.decodeToCubeArray(filterPreset.lutSize, filterPreset.lutData)
         } else {
             null
         }
-        if (!RgbCurveLutBuilder.isNeutral(adjust, presetCube)) {
+        val effectiveLutAdjust = RgbCurveLutBuilder.mergeCcIntoAdjust(
+            adjust = adjust,
+            cc = filterPreset,
+            intensity = filterIntensity,
+        )
+        if (!RgbCurveLutBuilder.isNeutral(effectiveLutAdjust, presetCube)) {
             val combinedCube = RgbCurveLutBuilder.buildCombinedLut(
-                adjust = adjust,
+                adjust = effectiveLutAdjust,
                 baseCube = presetCube,
                 baseCubeIntensity = filterIntensity.coerceIn(0f, 1f),
             )

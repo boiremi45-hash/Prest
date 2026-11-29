@@ -77,9 +77,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AspectPreset
-import com.example.data.model.FfxPreset
+import com.example.data.model.CcPreset
 import com.example.data.model.LunaProjectSummary
 import com.example.domain.video.UiState
+import com.example.ui.components.CcPreviewThumbnail
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
@@ -98,7 +99,7 @@ import java.util.Locale
 
 @Composable
 fun HomeScreen(
-    presetsState: UiState<List<FfxPreset>>,
+    presetsState: UiState<List<CcPreset>>,
     recentProjects: List<LunaProjectSummary>,
     showCreateDialog: Boolean,
     onDismissCreateDialog: () -> Unit,
@@ -106,9 +107,9 @@ fun HomeScreen(
     onCreateProject: (String, AspectPreset, String, Int) -> Unit,
     onOpenProject: (LunaProjectSummary) -> Unit,
     onDeleteProject: (LunaProjectSummary) -> Unit,
-    onSelectTemplate: (FfxPreset) -> Unit,
+    onSelectTemplate: (CcPreset) -> Unit,
     onNavigateLibrary: () -> Unit,
-    onImportFfxClick: () -> Unit,
+    onImportCcClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val presets = (presetsState as? UiState.Success)?.data.orEmpty()
@@ -154,12 +155,12 @@ fun HomeScreen(
                 }
 
                 IconButton(
-                    onClick = onImportFfxClick,
+                    onClick = onImportCcClick,
                     modifier = Modifier.minimumInteractiveComponentSize(),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.FileUpload,
-                        contentDescription = "Import .ffx or .cube file",
+                        contentDescription = "Add XML CC",
                         tint = LunaMint,
                     )
                 }
@@ -218,7 +219,10 @@ fun HomeScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                TextButton(onClick = onImportFfxClick) {
+                TextButton(
+                    onClick = onImportCcClick,
+                    modifier = Modifier.testTag("home_add_xml_cc_button"),
+                ) {
                     Icon(
                         imageVector = Icons.Filled.CollectionsBookmark,
                         contentDescription = null,
@@ -227,7 +231,7 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Import .ffx/.cube",
+                        text = "+ Add XML CC",
                         style = MaterialTheme.typography.labelLarge,
                         color = CyberCyan,
                     )
@@ -282,7 +286,7 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Multi-track timeline with .ffx & 3D .cube presets",
+                        text = "Multi-track timeline with XML CC & 3D .cube",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -380,7 +384,7 @@ private fun LunaCrescentMark(modifier: Modifier = Modifier) {
 
 @Composable
 private fun TemplateCircleItem(
-    preset: FfxPreset,
+    preset: CcPreset,
     onClick: () -> Unit,
 ) {
     val badgeColors = when {
@@ -403,19 +407,12 @@ private fun TemplateCircleItem(
                 .clip(CircleShape)
                 .border(2.5.dp, Brush.linearGradient(badgeColors), CircleShape)
                 .padding(4.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        listOf(badgeColors.first().copy(alpha = 0.35f), ObsidianSurfaceContainer)
-                    )
-                ),
+                .clip(CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Filled.AutoAwesome,
-                contentDescription = preset.name,
-                tint = badgeColors.first(),
-                modifier = Modifier.size(28.dp),
+            CcPreviewThumbnail(
+                cc = preset,
+                modifier = Modifier.fillMaxSize(),
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -519,7 +516,7 @@ private fun ProjectSummaryCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "FX: ${project.activePresetName}",
+                text = if (project.activePresetName.isBlank()) "No CC" else "CC: ${project.activePresetName}",
                 style = MaterialTheme.typography.labelSmall,
                 color = CyberCyan,
                 maxLines = 1,

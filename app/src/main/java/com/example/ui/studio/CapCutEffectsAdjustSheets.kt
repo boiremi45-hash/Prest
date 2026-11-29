@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,16 +69,19 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AnimationCategory
 import com.example.data.model.AnimationSettings
 import com.example.data.model.CapCutEffectType
+import com.example.data.model.CcPreset
 import com.example.data.model.ClipAnimationType
 import com.example.data.model.EffectMainTab
 import com.example.data.model.EffectSubCategory
-import com.example.data.model.FfxPreset
 import com.example.data.model.TimesliceMode
 import com.example.data.model.TimesliceSettings
 import com.example.data.model.TransitionSpec
 import com.example.data.model.TransitionType
 import com.example.data.model.VideoClipSegment
 import com.example.data.model.VideoEffectLayer
+import com.example.ui.components.AdjustCcPanel
+import com.example.ui.components.CcPreviewThumbnail
+import com.example.ui.components.SaveCcPopupDialog
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
@@ -604,14 +608,29 @@ fun TransitionsToolSheet(
 
 @Composable
 fun FiltersToolSheet(
-    presets: List<FfxPreset>,
-    activePreset: FfxPreset,
+    presets: List<CcPreset>,
+    activePreset: CcPreset,
     filterIntensity: Float,
-    onSelectPreset: (FfxPreset) -> Unit,
+    onSelectPreset: (CcPreset) -> Unit,
     onChangeIntensity: (Float) -> Unit,
-    onImportFfxOrCube: () -> Unit,
+    onUpdateClipCcLive: (CcPreset, Float, Boolean) -> Unit,
+    onSaveClipCc: (name: String, folder: String, asNew: Boolean, overrideCc: CcPreset?, overrideIntensity: Float?) -> Unit,
+    onRemoveClipCc: () -> Unit,
+    onImportCc: () -> Unit,
     onClose: () -> Unit,
 ) {
+    var showAdjustPanel by remember { mutableStateOf(false) }
+    var showMyCcsOnly by remember { mutableStateOf(false) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var saveDialogAsNew by remember { mutableStateOf(false) }
+    var pendingSaveOverride by remember { mutableStateOf<Pair<CcPreset, Float>?>(null) }
+
+    val hasActiveCc = activePreset.hasAnyVisualEffect() || activePreset.name.isNotBlank()
+    val myCcsCount = remember(presets) { presets.count { it.isUserCc() } }
+    val displayed = remember(presets, showMyCcsOnly) {
+        if (showMyCcsOnly) presets.filter { it.isUserCc() } else presets
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -620,71 +639,209 @@ fun FiltersToolSheet(
             .padding(bottom = 12.dp),
     ) {
         SheetHeader(
-            title = "LUNA Filters (.cube & .ffx)",
-            subtitle = "${activePreset.name} (${activePreset.presetFormat})",
+            title = "XML CC & Color Presets",
+            subtitle = if (hasActiveCc) "${activePreset.name.ifBlank { "Custom CC" }} (${if (activePreset.presetFormat == "CUBE_LUT") "3D LUT" else "XML CC"})" else "Select or import XML CC",
             onClose = onClose,
         )
+
+        // Action Bar: [All / My CCs (N)] [Save CC] [Adjust CC]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Import custom .cube/.ffx card
-            Column(
+            Box(
                 modifier = Modifier
-                    .width(84.dp)
-                    .height(68.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianSurfaceContainer)
-                    .border(1.dp, LunaMint, RoundedCornerShape(10.dp))
-                    .clickable(onClick = onImportFfxOrCube)
-                    .padding(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (!showAdjustPanel && !showMyCcsOnly) LunaMintContainer else ObsidianSurfaceContainer)
+                    .border(1.dp, if (!showAdjustPanel && !showMyCcsOnly) LunaMint else OutlineSubtle, RoundedCornerShape(8.dp))
+                    .clickable {
+                        showAdjustPanel = false
+                        showMyCcsOnly = false
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Icon(Icons.Filled.FileUpload, null, tint = LunaMint, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.height(4.dp))
-                Text("Import\n.cube/.ffx", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = LunaMint)
+                Text("All CCs (${presets.size})", style = MaterialTheme.typography.labelSmall, color = Color.White)
             }
-
-            presets.forEach { preset ->
-                val selected = activePreset.name == preset.name
-                Column(
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (!showAdjustPanel && showMyCcsOnly) LunaMintContainer else ObsidianSurfaceContainer)
+                    .border(1.dp, if (!showAdjustPanel && showMyCcsOnly) LunaMint else OutlineSubtle, RoundedCornerShape(8.dp))
+                    .clickable {
+                        showAdjustPanel = false
+                        showMyCcsOnly = true
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("cc_sheet_my_ccs_tab"),
+            ) {
+                Text("My CCs ($myCcsCount)", style = MaterialTheme.typography.labelSmall, color = LunaMint)
+            }
+            if (hasActiveCc) {
+                Box(
                     modifier = Modifier
-                        .width(96.dp)
-                        .height(68.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) LunaMintContainer else ObsidianSurfaceContainer)
-                        .border(1.5.dp, if (selected) LunaMint else OutlineSubtle, RoundedCornerShape(10.dp))
-                        .clickable { onSelectPreset(preset) }
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (showAdjustPanel) CyberCyan.copy(alpha = 0.22f) else ObsidianSurfaceContainer)
+                        .border(1.dp, if (showAdjustPanel) CyberCyan else OutlineSubtle, RoundedCornerShape(8.dp))
+                        .clickable { showAdjustPanel = !showAdjustPanel }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("adjust_cc_toggle_button"),
                 ) {
-                    Text(
-                        text = preset.name,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (selected) LunaMint else Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = preset.presetFormat,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        color = CyberCyan,
-                    )
+                    Text("Adjust CC", style = MaterialTheme.typography.labelSmall, color = CyberCyan)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(LunaMint)
+                        .clickable {
+                            saveDialogAsNew = false
+                            pendingSaveOverride = null
+                            showSaveDialog = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("save_cc_button"),
+                ) {
+                    Text("Save CC", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = ObsidianBackground)
                 }
             }
         }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            LabeledSlider(
-                label = "Filter Strength",
-                value = filterIntensity * 100f,
-                range = 0f..100f,
-                readout = "${(filterIntensity * 100).roundToInt()}%",
-            ) { onChangeIntensity(it / 100f) }
+
+        if (showAdjustPanel && hasActiveCc) {
+            AdjustCcPanel(
+                cc = activePreset,
+                intensity = filterIntensity,
+                onChange = { updatedCc, updatedIntensity, commit ->
+                    onUpdateClipCcLive(updatedCc, updatedIntensity, commit)
+                },
+                onSaveAsNew = { updatedCc, updatedIntensity ->
+                    saveDialogAsNew = true
+                    pendingSaveOverride = updatedCc to updatedIntensity
+                    showSaveDialog = true
+                },
+                onReset = {
+                    val original = presets.firstOrNull { it.id == activePreset.id }
+                    if (original != null) {
+                        onUpdateClipCcLive(original, 1.0f, true)
+                    } else {
+                        onUpdateClipCcLive(
+                            activePreset.copy(
+                                brightness = 0.0,
+                                contrast = 0.0,
+                                saturation = 0.0,
+                                temperature = 0.0,
+                                tint = 0.0,
+                                shakeIntensity = 0.0,
+                            ),
+                            1.0f,
+                            true,
+                        )
+                    }
+                },
+                onRemoveCc = {
+                    showAdjustPanel = false
+                    onRemoveClipCc()
+                },
+                modifier = Modifier.heightIn(max = 260.dp),
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // [+ Add XML CC] card (always visible)
+                Column(
+                    modifier = Modifier
+                        .width(92.dp)
+                        .height(82.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianSurfaceContainer)
+                        .border(1.dp, LunaMint, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onImportCc)
+                        .padding(6.dp)
+                        .testTag("cc_sheet_add_xml_button"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(Icons.Filled.FileUpload, null, tint = LunaMint, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (showMyCcsOnly) "+ Add More" else "+ Add XML CC",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = LunaMint,
+                    )
+                }
+
+                displayed.forEach { preset ->
+                    val selected = (activePreset.id.isNotBlank() && activePreset.id == preset.id) ||
+                        (activePreset.id.isBlank() && activePreset.name == preset.name)
+                    Column(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .height(82.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) LunaMintContainer else ObsidianSurfaceContainer)
+                            .border(1.5.dp, if (selected) LunaMint else OutlineSubtle, RoundedCornerShape(10.dp))
+                            .clickable { onSelectPreset(preset) }
+                            .padding(6.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        CcPreviewThumbnail(
+                            cc = preset,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(6.dp)),
+                        )
+                        Text(
+                            text = preset.name,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp),
+                            color = if (selected) LunaMint else Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (preset.presetFormat == "CUBE_LUT") "3D LUT" else "XML CC",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                            color = CyberCyan,
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                LabeledSlider(
+                    label = "CC Intensity",
+                    value = filterIntensity * 100f,
+                    range = 0f..100f,
+                    readout = "${(filterIntensity * 100).roundToInt()}%",
+                ) { onChangeIntensity(it / 100f) }
+            }
         }
+    }
+
+    if (showSaveDialog) {
+        val defaultName = if (saveDialogAsNew) {
+            "${activePreset.name.ifBlank { "Custom CC" }} Edit"
+        } else {
+            activePreset.name.ifBlank { "My Custom CC" }
+        }
+        SaveCcPopupDialog(
+            initialName = defaultName,
+            defaultFolder = "My CCs",
+            titleText = if (saveDialogAsNew) "Save as New CC" else "Save CC",
+            onDismiss = { showSaveDialog = false },
+            onSave = { name, folder ->
+                showSaveDialog = false
+                val override = pendingSaveOverride
+                pendingSaveOverride = null
+                onSaveClipCc(name, folder, saveDialogAsNew, override?.first, override?.second)
+            },
+        )
     }
 }
 

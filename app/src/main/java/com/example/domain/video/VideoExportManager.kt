@@ -30,8 +30,8 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.example.data.model.AdjustSettings
+import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
-import com.example.data.model.FfxPreset
 import com.example.data.model.OverlayTrackItem
 import com.example.data.model.SpeedMode
 import com.example.data.model.TextTrackItem
@@ -78,6 +78,8 @@ class VideoExportManager(private val context: Context) {
             .distinct()
             .sorted()
         val needsMultiTrackComposite = distinctTracks.size > 1
+        val needsPerClipCcPrebake = needsMultiTrackComposite && snapshot.ccEnabled &&
+            activeVisibleClips.any { it.ccPreset != null && it.ccPreset.hasAnyVisualEffect() }
 
         if (timesliceTargets.isEmpty() && !needsMultiTrackComposite) {
             launchTransformerComposition(
@@ -101,9 +103,8 @@ class VideoExportManager(private val context: Context) {
                 var tsDone = 0
                 val updatedClips = snapshot.clips.map { clip ->
                     if (exportCancelled) throw IllegalStateException("Export cancelled")
-                    if (snapshot.isVideoTrackHidden(clip.trackIndex) || !clip.timeslice.isNodeModeActive()) {
-                        clip
-                    } else {
+                    var nextClip = clip
+                    if (!snapshot.isVideoTrackHidden(clip.trackIndex) && clip.timeslice.isNodeModeActive()) {
                         val baseUri = clip.effectiveUriString()?.let { runCatching { Uri.parse(it) }.getOrNull() }
                             ?: sourceVideoUri
                         val effStart = clip.effectiveTrimStartMs()
@@ -127,7 +128,7 @@ class VideoExportManager(private val context: Context) {
                             },
                         ).getOrThrow()
                         tsDone++
-                        clip.copy(
+                        nextClip = nextClip.copy(
                             sourceUriString = tsRes.outputUri.toString(),
                             reversedUriString = null,
                             isReversed = false,
@@ -137,10 +138,38 @@ class VideoExportManager(private val context: Context) {
                             timeslice = clip.timeslice.copy(enabled = false),
                         )
                     }
+                    // If multi-track composition has per-clip CCs, bake each clip's effective CC before compositing tracks
+                    val perClipCc = snapshot.effectiveCcFor(nextClip)
+                    if (needsPerClipCcPrebake && !snapshot.isVideoTrackHidden(nextClip.trackIndex) && perClipCc != null) {
+                        val bakedUri = prebakeSingleClipCcBlocking(
+                            sourceVideoUri = sourceVideoUri,
+                            clip = nextClip,
+                            snapshot = snapshot,
+                            cc = perClipCc,
+                            ccIntensity = snapshot.effectiveCcIntensityFor(nextClip),
+                            config = config,
+                        )
+                        if (bakedUri != null) {
+                            nextClip = nextClip.copy(
+                                sourceUriString = bakedUri.toString(),
+                                reversedUriString = null,
+                                isReversed = false,
+                                trimStartMs = 0L,
+                                trimEndMs = nextClip.baseDurationMs(),
+                                sourceDurationMs = nextClip.baseDurationMs(),
+                                ccPreset = null,
+                            )
+                        }
+                    }
+                    nextClip
                 }
                 if (exportCancelled) return@Thread
 
-                val updatedSnapshot = snapshot.copy(clips = updatedClips)
+                val updatedSnapshot = if (needsPerClipCcPrebake) {
+                    snapshot.copy(clips = updatedClips, activePreset = CcPreset(), ccEnabled = false)
+                } else {
+                    snapshot.copy(clips = updatedClips)
+                }
                 val updatedVisible = updatedClips.filter { !updatedSnapshot.isVideoTrackHidden(it.trackIndex) }
                 val updatedDistinctTracks = updatedVisible.map { it.trackIndex }.distinct().sorted()
 
@@ -270,6 +299,8 @@ class VideoExportManager(private val context: Context) {
                 )
             }
 
+            val clipEffectiveCc = snapshot.effectiveCcFor(clip) ?: CcPreset()
+            val clipEffectiveCcInt = snapshot.effectiveCcIntensityFor(clip)
             val effects = VideoEffectsEngine.buildExportEffectsForClip(
                 context = context,
                 clip = clip,
@@ -280,8 +311,8 @@ class VideoExportManager(private val context: Context) {
                 overlays = overlays,
                 texts = visibleTexts,
                 adjust = clip.adjust,
-                filterPreset = activePreset,
-                filterIntensity = filterIntensity,
+                filterPreset = clipEffectiveCc,
+                filterIntensity = clipEffectiveCcInt,
                 config = config,
                 bones = snapshot.bones,
             )
@@ -540,10 +571,96 @@ class VideoExportManager(private val context: Context) {
         progressRunnable = null
     }
 
+    private fun prebakeSingleClipCcBlocking(
+        sourceVideoUri: Uri,
+        clip: VideoClipSegment,
+        snapshot: com.example.data.model.TimelineSnapshot,
+        cc: CcPreset,
+        ccIntensity: Float,
+        config: ExportConfig,
+    ): Uri? {
+        val clipUri = clip.effectiveUriString()?.let { runCatching { Uri.parse(it) }.getOrNull() } ?: sourceVideoUri
+        val dir = File(context.cacheDir, "cc_prebake").apply { mkdirs() }
+        val outFile = File(dir, "cc_${clip.id}_${System.currentTimeMillis()}.mp4")
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var succeeded = false
+
+        val mediaBuilder = MediaItem.Builder().setUri(clipUri)
+        val trimStart = clip.effectiveTrimStartMs()
+        val trimEnd = clip.effectiveTrimEndMs()
+        val effSrcDur = clip.effectiveSourceDurationMs()
+        if (trimStart > 30L || trimEnd < effSrcDur - 30L) {
+            mediaBuilder.setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(trimStart)
+                    .setEndPositionMs(trimEnd)
+                    .build()
+            )
+        }
+        val effects = VideoEffectsEngine.buildExportEffectsForClip(
+            context = context,
+            clip = clip,
+            clipStartInTimelineMs = clip.timelineStartMs,
+            allClips = snapshot.clips,
+            transitions = emptyList(),
+            effectLayers = emptyList(),
+            overlays = emptyList(),
+            texts = emptyList(),
+            adjust = AdjustSettings(),
+            filterPreset = cc,
+            filterIntensity = ccIntensity,
+            config = config,
+            bones = emptyList(),
+            includeClipTransformInGl = false,
+            includeOverlaysAndTexts = false,
+        )
+        val editedItem = EditedMediaItem.Builder(mediaBuilder.build())
+            .setRemoveAudio(true)
+            .setEffects(androidx.media3.transformer.Effects(emptyList(), effects.videoEffects))
+            .build()
+
+        mainHandler.post {
+            try {
+                val encoderFactory = DefaultEncoderFactory.Builder(context)
+                    .setRequestedVideoEncoderSettings(
+                        VideoEncoderSettings.Builder()
+                            .setBitrate(config.bitrateMbps.coerceIn(4, 120) * 1_000_000)
+                            .build()
+                    )
+                    .setEnableFallback(true)
+                    .build()
+                val t = Transformer.Builder(context)
+                    .setVideoMimeType(config.codec.mimeType)
+                    .setEncoderFactory(encoderFactory)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            succeeded = true
+                            latch.countDown()
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            Log.w(TAG, "CC prebake skipped for ${clip.id}", exportException)
+                            latch.countDown()
+                        }
+                    })
+                    .build()
+                t.start(editedItem, outFile.absolutePath)
+            } catch (_: Throwable) {
+                latch.countDown()
+            }
+        }
+        runCatching { latch.await(90L, java.util.concurrent.TimeUnit.SECONDS) }
+        return if (succeeded && outFile.exists() && outFile.length() > 4096L) Uri.fromFile(outFile) else null
+    }
+
     private fun persistToLocalDrive(
         tempFile: File,
         finalFileName: String,
-        preset: FfxPreset,
+        preset: CcPreset,
         config: ExportConfig,
         exportResult: ExportResult,
         onSuccess: (ExportRecord, String) -> Unit,

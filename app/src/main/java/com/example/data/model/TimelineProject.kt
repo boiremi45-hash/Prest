@@ -52,7 +52,7 @@ data class TimelineLayer(
     val startMs: Long = 0L,
     val endMs: Long = 10_000L,
     val isVisible: Boolean = true,
-    val preset: FfxPreset? = null,
+    val preset: CcPreset? = null,
     val shapeType: LayerShapeType? = null,
     val textContent: String = "",
     val accentColorHex: Long = 0xFF4BB8C9L,

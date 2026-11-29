@@ -90,6 +90,7 @@ import com.example.data.model.computeTimelineWidthPx
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
+import com.example.ui.theme.LunaMintContainer
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
@@ -756,12 +757,13 @@ fun CapCutTimelineArea(
                                                     }
                                                 }
 
-                                                // Smooth Reverse / Speed / Freeze / Reverse / TIMESLICE pill badges
+                                                // Smooth Reverse / Speed / Freeze / Reverse / TIMESLICE / CC pill badges
                                                 val hasBaseBadge = clip.smoothReverseRole != SmoothReverseRole.NONE ||
                                                     abs(clip.speed.effectiveSpeedMultiplier() - 1f) > 0.05f ||
                                                     clip.isFrozen ||
                                                     clip.isReversed
-                                                if (hasBaseBadge || clip.timeslice.enabled) {
+                                                val appliedCc = clip.ccPreset?.takeIf { it.name.isNotBlank() || it.hasAnyVisualEffect() }
+                                                if (hasBaseBadge || clip.timeslice.enabled || appliedCc != null) {
                                                     Row(
                                                         modifier = Modifier
                                                             .align(Alignment.TopStart)
@@ -817,6 +819,28 @@ fun CapCutTimelineArea(
                                                                     text = clip.timeslice.mode.badgeLabel,
                                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.ExtraBold),
                                                                     color = Color.White,
+                                                                )
+                                                            }
+                                                        }
+                                                        if (appliedCc != null) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(4.dp))
+                                                                    .background(LunaMintContainer.copy(alpha = 0.92f))
+                                                                    .clickable {
+                                                                        latestOnSelectClip(clip.id)
+                                                                        onOpenSheet(ActiveEditorSheet.FILTERS)
+                                                                    }
+                                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                                    .testTag("timeline_clip_cc_badge_${trackIdx}_$idx"),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                Text(
+                                                                    text = "CC: ${appliedCc.name.ifBlank { "Custom" }}",
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                                                    color = LunaMint,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
                                                                 )
                                                             }
                                                         }

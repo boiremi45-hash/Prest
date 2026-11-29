@@ -114,12 +114,12 @@ import com.example.data.model.AudioTrackItem
 import com.example.data.model.CanvasFitMode
 import com.example.data.model.CapCutEffectType
 import com.example.data.model.CatalogEffectSpec
+import com.example.data.model.CcPreset
 import com.example.data.model.ClipTimelineSpan
 import com.example.data.model.CropSettings
 import com.example.data.model.EasingGraph
 import com.example.data.model.EditorLayoutMode
 import com.example.data.model.ExportRecord
-import com.example.data.model.FfxPreset
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.MaskSettings
 import com.example.data.model.MotionBlurSettings
@@ -200,7 +200,7 @@ fun StudioScreen(
     canUndo: Boolean,
     canRedo: Boolean,
     bypassEffects: Boolean,
-    presetsState: UiState<List<FfxPreset>>,
+    presetsState: UiState<List<CcPreset>>,
     exportState: ExportUiState,
     onNavigateBackHome: () -> Unit,
     onPickVideo: () -> Unit,
@@ -210,7 +210,7 @@ fun StudioScreen(
     onPickOverlayMedia: () -> Unit,
     onPickAudioFile: () -> Unit,
     onPickAudioToSlot: (Int) -> Unit,
-    onImportFfxOrCube: () -> Unit,
+    onImportCc: () -> Unit,
     onSelectClip: (String?) -> Unit,
     onSelectOverlay: (String?) -> Unit,
     onSelectEffectLayer: (String?) -> Unit,
@@ -291,7 +291,7 @@ fun StudioScreen(
     onUpdateAdjust: (AdjustSettings) -> Unit,
     onAutoAdjust: () -> Unit,
     onResetAdjust: () -> Unit,
-    onSelectPreset: (FfxPreset) -> Unit,
+    onSelectPreset: (CcPreset) -> Unit,
     onChangeFilterIntensity: (Float) -> Unit,
     onUpdateOverlay: (OverlayTrackItem) -> Unit,
     onSplitOverlay: (String) -> Unit,
@@ -344,10 +344,18 @@ fun StudioScreen(
     onResetEffectParams: (String) -> Unit = {},
     onToggleEffectFavorite: (String) -> Unit = {},
     onSetFitPresetToClip: (Boolean) -> Unit = {},
-    onApplyPresetWithFit: (FfxPreset) -> Unit = {},
-    onTogglePresetFavorite: (FfxPreset) -> Unit = {},
-    onSetPresetFolder: (FfxPreset, String) -> Unit = { _, _ -> },
+    onApplyPresetWithFit: (CcPreset) -> Unit = {},
+    onTogglePresetFavorite: (CcPreset) -> Unit = {},
+    onSetPresetFolder: (CcPreset, String) -> Unit = { _, _ -> },
     onImportMultiplePresets: () -> Unit = {},
+    onToggleCcEnabled: () -> Unit = {},
+    onUpdateClipCcLive: (CcPreset, Float, Boolean) -> Unit = { _, _, _ -> },
+    onSaveClipCc: (String, String, Boolean, CcPreset?, Float?) -> Unit = { _, _, _, _, _ -> },
+    onRemoveClipCc: () -> Unit = {},
+    onRenameCc: (CcPreset, String) -> Unit = { _, _ -> },
+    onDuplicateCc: (CcPreset) -> Unit = {},
+    onShareCcXml: (CcPreset) -> Unit = {},
+    onDeleteCc: (String) -> Unit = {},
     onApplyCompositionSettings: (AspectPreset, Int, Int, String, Int, Long) -> Unit = { _, _, _, _, _, _ -> },
     onFlipSelectedHorizontal: () -> Unit = {},
     onFlipSelectedVertical: () -> Unit = {},
@@ -561,11 +569,13 @@ fun StudioScreen(
         else VideoEffectsEngine.buildCapCutGhostWindows(snapshot.clips, trackIndex = 0, forPreview = true)
     }
     LaunchedEffect(snapshot, previewClip, currentTimelineOffsetMs, bypassEffects, previewEffectLayers, transitionWindows, capcutGhostWindows) {
+        val activeCc = snapshot.effectiveCcFor(previewClip) ?: CcPreset()
+        val activeCcIntensity = snapshot.effectiveCcIntensityFor(previewClip)
         shaderParamsRef.value = VideoEffectsEngine.makeShaderParams(
             clip = previewClip,
             adjust = previewClip.adjust,
-            filterPreset = snapshot.activePreset,
-            filterIntensity = snapshot.filterIntensity,
+            filterPreset = activeCc,
+            filterIntensity = activeCcIntensity,
             effectLayers = previewEffectLayers,
             transitionWindows = transitionWindows,
             capcutGhostWindows = capcutGhostWindows,
@@ -711,8 +721,11 @@ fun StudioScreen(
         proxyHeight,
         proxyFps,
         bypassEffects,
+        snapshot.ccEnabled,
         activeChainSignature,
         previewCatalogEffect?.shaderKey,
+        previewClip.ccPreset,
+        previewClip.ccIntensity,
         snapshot.activePreset.id,
         snapshot.activePreset.lutData,
         snapshot.filterIntensity,
@@ -728,6 +741,8 @@ fun StudioScreen(
         previewClip.stabilize,
     ) {
         if (selectedVideo == null) return@LaunchedEffect
+        val activeCc = snapshot.effectiveCcFor(previewClip) ?: CcPreset()
+        val activeCcIntensity = snapshot.effectiveCcIntensityFor(previewClip)
         val fx = VideoEffectsEngine.buildPreviewEffects(
             context = context,
             activeClip = previewClip,
@@ -737,8 +752,8 @@ fun StudioScreen(
             overlays = snapshot.overlays,
             texts = snapshot.textTracks,
             adjust = previewClip.adjust,
-            filterPreset = snapshot.activePreset,
-            filterIntensity = snapshot.filterIntensity,
+            filterPreset = activeCc,
+            filterIntensity = activeCcIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
             bypass = bypassEffects || isPreviewClipBakedProxy,
             bones = snapshot.bones,
@@ -1698,20 +1713,20 @@ fun StudioScreen(
                 }
             }
 
-            // Top-right [ON / ORIGINAL] Compare badge
+            // Top-right [CC ON / CC OFF] toggle badge
             Surface(
-                color = if (bypassEffects) ObsidianSurfaceHigh else ObsidianSurface.copy(alpha = 0.8f),
+                color = if (!snapshot.ccEnabled) ObsidianSurfaceHigh else ObsidianSurface.copy(alpha = 0.8f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
-                    .clickable(onClick = onToggleBypass)
+                    .clickable(onClick = onToggleCcEnabled)
                     .testTag("toggle_bypass_button"),
             ) {
                 Text(
-                    text = if (bypassEffects) "ORIGINAL" else "${snapshot.activePreset.presetFormat} ON",
+                    text = if (snapshot.ccEnabled) "CC ON" else "CC OFF",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (bypassEffects) Color.White else CyberCyan,
+                    color = if (snapshot.ccEnabled) CyberCyan else Color.White,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
@@ -2014,7 +2029,7 @@ fun StudioScreen(
             onResetAdjust = onResetAdjust,
             onSelectPreset = onSelectPreset,
             onChangeFilterIntensity = onChangeFilterIntensity,
-            onImportFfxOrCube = onImportFfxOrCube,
+            onImportCc = onImportCc,
             onPickOverlayMedia = onPickOverlayMedia,
             onUpdateOverlay = onUpdateOverlay,
             onSplitOverlay = onSplitOverlay,
@@ -2049,6 +2064,13 @@ fun StudioScreen(
             onTogglePresetFavorite = onTogglePresetFavorite,
             onSetPresetFolder = onSetPresetFolder,
             onImportMultiplePresets = onImportMultiplePresets,
+            onUpdateClipCcLive = onUpdateClipCcLive,
+            onSaveClipCc = onSaveClipCc,
+            onRemoveClipCc = onRemoveClipCc,
+            onRenameCc = onRenameCc,
+            onDuplicateCc = onDuplicateCc,
+            onShareCcXml = onShareCcXml,
+            onDeleteCc = onDeleteCc,
             onUpdateSelectedClipProProps = onUpdateSelectedClipProProps,
             isCapCutLooping = isPlaying && capcutLoopWindowMs != null,
             onToggleCapCutLoopPreview = {
@@ -2155,7 +2177,7 @@ private fun StudioBottomPanelHost(
     spans: List<ClipTimelineSpan>,
     activeClip: VideoClipSegment,
     toolbarSpan: ClipTimelineSpan,
-    presetsList: List<FfxPreset>,
+    presetsList: List<CcPreset>,
     clipThumbnails: Map<String, List<ImageBitmap>>,
     reverseProgress: ReverseProgressState?,
     aspectPreset: AspectPreset,
@@ -2239,9 +2261,9 @@ private fun StudioBottomPanelHost(
     onUpdateAdjust: (AdjustSettings) -> Unit,
     onAutoAdjust: () -> Unit,
     onResetAdjust: () -> Unit,
-    onSelectPreset: (FfxPreset) -> Unit,
+    onSelectPreset: (CcPreset) -> Unit,
     onChangeFilterIntensity: (Float) -> Unit,
-    onImportFfxOrCube: () -> Unit,
+    onImportCc: () -> Unit,
     onPickOverlayMedia: () -> Unit,
     onUpdateOverlay: (OverlayTrackItem) -> Unit,
     onSplitOverlay: (String) -> Unit,
@@ -2272,10 +2294,17 @@ private fun StudioBottomPanelHost(
     onResetEffectParams: (String) -> Unit,
     onToggleEffectFavorite: (String) -> Unit,
     onSetFitPresetToClip: (Boolean) -> Unit,
-    onApplyPresetWithFit: (FfxPreset) -> Unit,
-    onTogglePresetFavorite: (FfxPreset) -> Unit,
-    onSetPresetFolder: (FfxPreset, String) -> Unit,
+    onApplyPresetWithFit: (CcPreset) -> Unit,
+    onTogglePresetFavorite: (CcPreset) -> Unit,
+    onSetPresetFolder: (CcPreset, String) -> Unit,
     onImportMultiplePresets: () -> Unit,
+    onUpdateClipCcLive: (CcPreset, Float, Boolean) -> Unit,
+    onSaveClipCc: (String, String, Boolean, CcPreset?, Float?) -> Unit,
+    onRemoveClipCc: () -> Unit,
+    onRenameCc: (CcPreset, String) -> Unit,
+    onDuplicateCc: (CcPreset) -> Unit,
+    onShareCcXml: (CcPreset) -> Unit,
+    onDeleteCc: (String) -> Unit,
     onUpdateSelectedClipProProps: (Boolean, (VideoClipSegment) -> VideoClipSegment) -> Unit,
     isCapCutLooping: Boolean = false,
     onToggleCapCutLoopPreview: () -> Unit = {},
@@ -2679,7 +2708,8 @@ private fun StudioBottomPanelHost(
         }
         ActiveEditorSheet.PRESETS_PRO -> PresetsProSheet(
             presets = presetsList,
-            activePresetId = snapshot.activePreset.id,
+            activePresetId = activeClip.ccPreset?.id?.takeIf { it.isNotBlank() } ?: snapshot.activePreset.id,
+            activeClipCc = activeClip.ccPreset ?: snapshot.activePreset.takeIf { it.hasAnyVisualEffect() },
             fitToClip = snapshot.fitPresetToClip,
             recentIds = snapshot.presetRecentIds,
             folderMap = snapshot.presetFolderMap,
@@ -2687,6 +2717,11 @@ private fun StudioBottomPanelHost(
             onApplyPresetWithFit = onApplyPresetWithFit,
             onToggleFavorite = onTogglePresetFavorite,
             onAssignFolder = onSetPresetFolder,
+            onSaveClipCc = { name, folder -> onSaveClipCc(name, folder, false, null, null) },
+            onRenameCc = onRenameCc,
+            onDuplicateCc = onDuplicateCc,
+            onShareCcXml = onShareCcXml,
+            onDeleteCc = onDeleteCc,
             onImportMultiplePresets = onImportMultiplePresets,
             onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
         )
@@ -2756,15 +2791,24 @@ private fun StudioBottomPanelHost(
             onReset = onResetAdjust,
             onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
         )
-        ActiveEditorSheet.FILTERS -> FiltersToolSheet(
-            presets = presetsList,
-            activePreset = snapshot.activePreset,
-            filterIntensity = snapshot.filterIntensity,
-            onSelectPreset = onSelectPreset,
-            onChangeIntensity = onChangeFilterIntensity,
-            onImportFfxOrCube = onImportFfxOrCube,
-            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
-        )
+        ActiveEditorSheet.FILTERS -> {
+            val activeClipCc = activeClip.ccPreset
+                ?: snapshot.activePreset.takeIf { it.hasAnyVisualEffect() }
+                ?: CcPreset()
+            val activeClipCcIntensity = if (activeClip.ccPreset != null) activeClip.ccIntensity else snapshot.filterIntensity
+            FiltersToolSheet(
+                presets = presetsList,
+                activePreset = activeClipCc,
+                filterIntensity = activeClipCcIntensity,
+                onSelectPreset = onSelectPreset,
+                onChangeIntensity = onChangeFilterIntensity,
+                onUpdateClipCcLive = onUpdateClipCcLive,
+                onSaveClipCc = onSaveClipCc,
+                onRemoveClipCc = onRemoveClipCc,
+                onImportCc = onImportCc,
+                onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+            )
+        }
         ActiveEditorSheet.OVERLAY -> OverlayToolSheet(
             overlays = snapshot.overlays,
             selectedOverlayId = selectedOverlayId,
@@ -3075,11 +3119,13 @@ private fun UpperVideoTrackPreviewLayer(
         else VideoEffectsEngine.buildCapCutGhostWindows(snapshot.clips, trackIndex = trackIndex, forPreview = true)
     }
     LaunchedEffect(snapshot, fallbackClip, bypassEffects, upperSharedEffects, transitionWindows, upperGhostWindows, currentUpperOffsetMs) {
+        val activeCc = snapshot.effectiveCcFor(fallbackClip) ?: CcPreset()
+        val activeCcIntensity = snapshot.effectiveCcIntensityFor(fallbackClip)
         shaderParamsRef.value = VideoEffectsEngine.makeShaderParams(
             clip = fallbackClip,
             adjust = fallbackClip.adjust,
-            filterPreset = snapshot.activePreset,
-            filterIntensity = snapshot.filterIntensity,
+            filterPreset = activeCc,
+            filterIntensity = activeCcIntensity,
             effectLayers = upperSharedEffects,
             transitionWindows = transitionWindows,
             capcutGhostWindows = upperGhostWindows,
@@ -3158,7 +3204,10 @@ private fun UpperVideoTrackPreviewLayer(
         proxyHeight,
         proxyFps,
         bypassEffects,
+        snapshot.ccEnabled,
         upperChainSignature,
+        fallbackClip.ccPreset,
+        fallbackClip.ccIntensity,
         snapshot.activePreset.id,
         snapshot.activePreset.lutData,
         snapshot.filterIntensity,
@@ -3173,6 +3222,8 @@ private fun UpperVideoTrackPreviewLayer(
         fallbackClip.adjust.fade,
         fallbackClip.stabilize,
     ) {
+        val activeCc = snapshot.effectiveCcFor(fallbackClip) ?: CcPreset()
+        val activeCcIntensity = snapshot.effectiveCcIntensityFor(fallbackClip)
         val fx = VideoEffectsEngine.buildPreviewEffects(
             context = context,
             activeClip = fallbackClip,
@@ -3182,8 +3233,8 @@ private fun UpperVideoTrackPreviewLayer(
             overlays = snapshot.overlays,
             texts = snapshot.textTracks,
             adjust = fallbackClip.adjust,
-            filterPreset = snapshot.activePreset,
-            filterIntensity = snapshot.filterIntensity,
+            filterPreset = activeCc,
+            filterIntensity = activeCcIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
             bypass = bypassEffects || isUpperBakedProxy,
             bones = snapshot.bones,

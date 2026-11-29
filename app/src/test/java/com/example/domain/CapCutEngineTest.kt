@@ -900,11 +900,11 @@ class CapCutEngineTest {
                 com.example.data.model.PresetNormalizedKeyframe(position01 = 1f, zoomPercent = 150f, rotateDeg = 0f),
             )
         )
-        val preset = com.example.data.model.FfxPreset(
+        val preset = com.example.data.model.CcPreset(
             name = "Fit Test",
-            fileName = "fit_test.ffx",
-            category = "Motion",
-            description = "Keyframed preset",
+            fileName = "fit_test.xml",
+            category = "Motion & Shake",
+            description = "Keyframed CC",
             keyframesJson = kfsJson,
         )
 
@@ -933,19 +933,19 @@ class CapCutEngineTest {
     fun lunaV3MultiPresetParser_parsesJsonXmlAndGuardsZipSlip() {
         val multiJson = """
             [
-              {"name": "Neon Bounce", "category": "Motion", "exposure": 0.25, "zoomPulse": 0.6},
+              {"name": "Neon Bounce", "category": "Motion & Shake", "exposure": 0.25, "zoomPulse": 0.6},
               {"name": "Warm Glow", "category": "Color Grade", "glowIntensity": 0.7, "temperature": 0.4}
             ]
         """.trimIndent().toByteArray()
-        val jsonParsed = com.example.domain.ffx.FfxParser.parseMultipleFromBytes("pack.json", multiJson)
+        val jsonParsed = com.example.domain.cc.XmlCcParser.parseMultipleFromBytes("pack.json", multiJson)
         assertEquals(2, jsonParsed.size)
         assertEquals("Neon Bounce", jsonParsed[0].name)
         assertEquals("Warm Glow", jsonParsed[1].name)
 
         val xmlBytes = """
-            <preset name="Crisp Cinema" category="Cinema Looks" exposure="0.3" contrast="1.2" saturation="1.15" />
+            <preset name="Crisp Cinema" category="Color Grade" exposure="0.3" contrast="1.2" saturation="1.15" />
         """.trimIndent().toByteArray()
-        val xmlParsed = com.example.domain.ffx.FfxParser.parseMultipleFromBytes("crisp.xml", xmlBytes)
+        val xmlParsed = com.example.domain.cc.XmlCcParser.parseMultipleFromBytes("crisp.xml", xmlBytes)
         assertEquals(1, xmlParsed.size)
         assertEquals("Crisp Cinema", xmlParsed.first().name)
 
@@ -958,10 +958,10 @@ class CapCutEngineTest {
             zos.write("""{"name": "Blocked Traversal"}""".toByteArray())
             zos.closeEntry()
         }
-        val zipParsed = com.example.domain.ffx.FfxParser.parseMultipleFromBytes("bundle.zip", zipOut.toByteArray())
+        val zipParsed = com.example.domain.cc.XmlCcParser.parseMultipleFromBytes("bundle.zip", zipOut.toByteArray())
         assertEquals(1, zipParsed.size)
         assertEquals("Safe Zip Preset", zipParsed.first().name)
-        assertEquals("bundle", zipParsed.first().folderName)
+        assertEquals("My CCs", zipParsed.first().folderName)
     }
 
     @Test

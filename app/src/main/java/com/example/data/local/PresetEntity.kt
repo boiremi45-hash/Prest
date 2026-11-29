@@ -2,7 +2,7 @@ package com.example.data.local
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import com.example.data.model.FfxPreset
+import com.example.data.model.CcPreset
 
 @Entity(tableName = "presets")
 data class PresetEntity(
@@ -13,17 +13,19 @@ data class PresetEntity(
     val description: String,
     val sourceType: String,
     val presetFormat: String,
-    val ffxVersion: String,
+    val ccVersion: String,
     val effectModules: List<String>,
-    val unsupportedModules: List<String>,
     val tags: List<String>,
     val isFavorite: Boolean,
+    val brightness: Double = 0.0,
     val exposure: Double,
     val contrast: Double,
     val saturation: Double,
     val hueShift: Double,
     val temperature: Double,
     val tint: Double,
+    val highlights: Double = 0.0,
+    val shadows: Double = 0.0,
     val vignetteIntensity: Double,
     val glowIntensity: Double,
     val grainAmount: Double,
@@ -35,14 +37,17 @@ data class PresetEntity(
     val letterboxRatio: Double,
     val lutSize: Int,
     val lutData: String,
+    val colorTintHex: String = "#000000",
+    val curvesJson: String = "",
+    val hslJson: String = "",
     val rawHeaderSnippet: String,
     val keyframesJson: String = "",
-    val folderName: String = "General",
+    val folderName: String = "My CCs",
     val usageCount: Long,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
 ) {
-    fun toDomain(): FfxPreset = FfxPreset(
+    fun toDomain(): CcPreset = CcPreset(
         id = id,
         name = name,
         fileName = fileName,
@@ -50,17 +55,19 @@ data class PresetEntity(
         description = description,
         sourceType = sourceType,
         presetFormat = presetFormat,
-        ffxVersion = ffxVersion,
+        ccVersion = ccVersion,
         effectModules = effectModules,
-        unsupportedModules = unsupportedModules,
         tags = tags,
         isFavorite = isFavorite,
+        brightness = brightness,
         exposure = exposure,
         contrast = contrast,
         saturation = saturation,
         hueShift = hueShift,
         temperature = temperature,
         tint = tint,
+        highlights = highlights,
+        shadows = shadows,
         vignetteIntensity = vignetteIntensity,
         glowIntensity = glowIntensity,
         grainAmount = grainAmount,
@@ -72,6 +79,9 @@ data class PresetEntity(
         letterboxRatio = letterboxRatio,
         lutSize = lutSize,
         lutData = lutData,
+        colorTintHex = colorTintHex,
+        curvesJson = curvesJson,
+        hslJson = hslJson,
         rawHeaderSnippet = rawHeaderSnippet,
         keyframesJson = keyframesJson,
         folderName = folderName,
@@ -81,7 +91,7 @@ data class PresetEntity(
     )
 }
 
-fun FfxPreset.toEntity(
+fun CcPreset.toEntity(
     resolvedId: String = id,
     createdAt: Long = createdAtMillis,
     updatedAt: Long = updatedAtMillis,
@@ -93,17 +103,19 @@ fun FfxPreset.toEntity(
     description = description,
     sourceType = sourceType,
     presetFormat = presetFormat,
-    ffxVersion = ffxVersion,
+    ccVersion = ccVersion,
     effectModules = effectModules,
-    unsupportedModules = unsupportedModules,
     tags = tags,
     isFavorite = isFavorite,
+    brightness = brightness,
     exposure = exposure,
     contrast = contrast,
     saturation = saturation,
     hueShift = hueShift,
     temperature = temperature,
     tint = tint,
+    highlights = highlights,
+    shadows = shadows,
     vignetteIntensity = vignetteIntensity,
     glowIntensity = glowIntensity,
     grainAmount = grainAmount,
@@ -115,6 +127,9 @@ fun FfxPreset.toEntity(
     letterboxRatio = letterboxRatio,
     lutSize = lutSize,
     lutData = lutData,
+    colorTintHex = colorTintHex,
+    curvesJson = curvesJson,
+    hslJson = hslJson,
     rawHeaderSnippet = rawHeaderSnippet,
     keyframesJson = keyframesJson,
     folderName = folderName,

@@ -2,13 +2,10 @@ package com.example.ui.library
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,37 +20,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CollectionsBookmark
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MovieFilter
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,50 +45,48 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.model.FfxPreset
+import com.example.data.model.CcPreset
+import com.example.data.model.CcSortMode
 import com.example.data.model.PresetCategory
 import com.example.domain.video.UiState
+import com.example.ui.components.AddMoreCcCard
+import com.example.ui.components.CcLibraryCard
 import com.example.ui.theme.CyberCyan
-import com.example.ui.theme.DeepAmberContainer
-import com.example.ui.theme.DeepVioletContainer
-import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.LunaMintContainer
 import com.example.ui.theme.ObsidianBackground
-import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
-import com.example.ui.theme.ObsidianSurfaceHigh
-import com.example.ui.theme.OutlineStrong
 import com.example.ui.theme.OutlineSubtle
-import com.example.ui.theme.StudioAmber
 import java.util.Locale
 
 @Composable
 fun LibraryScreen(
-    presetsState: UiState<List<FfxPreset>>,
+    presetsState: UiState<List<CcPreset>>,
     activePresetId: String,
-    onImportFfxClick: () -> Unit,
-    onApplyPreset: (FfxPreset) -> Unit,
-    onToggleFavorite: (FfxPreset) -> Unit,
-    onSavePreset: (FfxPreset, isNew: Boolean) -> Unit,
-    onExportFfxFile: (FfxPreset) -> Unit,
+    onImportCcClick: () -> Unit,
+    onApplyPreset: (CcPreset) -> Unit,
+    onToggleFavorite: (CcPreset) -> Unit,
+    onRenamePreset: (CcPreset, String) -> Unit,
+    onDuplicatePreset: (CcPreset) -> Unit,
+    onExportXmlFile: (CcPreset) -> Unit,
     onDeletePreset: (String) -> Unit,
     onSeedStarterPack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
-    var inspectingPreset by remember { mutableStateOf<Pair<FfxPreset, Boolean>?>(null) }
-    var deletingPreset by remember { mutableStateOf<FfxPreset?>(null) }
+    var sortMode by remember { mutableStateOf(CcSortMode.RECENT) }
 
-    val filterOptions = remember {
-        listOf("All", "3D LUT", "FFX", "Favorites") + PresetCategory.entries.map { it.label }
+    val allCcs = (presetsState as? UiState.Success)?.data.orEmpty()
+    val myCcsCount = remember(allCcs) { allCcs.count { it.isUserCc() } }
+
+    val filterOptions = remember(myCcsCount) {
+        listOf("All", "My CCs ($myCcsCount)", "XML CC", "3D LUT", "Favourites") +
+            PresetCategory.entries.map { it.label }
     }
 
     Column(
@@ -123,7 +104,7 @@ fun LibraryScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "LUNA Preset Vault",
+                    text = "LUNA CC Vault",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
@@ -136,9 +117,9 @@ fun LibraryScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     val countText = when (presetsState) {
-                        is UiState.Success -> "${presetsState.data.size} presets (.ffx & .cube LUT)"
-                        is UiState.Loading -> "Loading preset vault..."
-                        is UiState.Error -> "Could not load presets"
+                        is UiState.Success -> "My CCs ($myCcsCount) • ${presetsState.data.size} total"
+                        is UiState.Loading -> "Loading CC vault..."
+                        is UiState.Error -> "Could not load CCs"
                     }
                     Text(
                         text = countText,
@@ -148,27 +129,25 @@ fun LibraryScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onImportFfxClick,
-                    shape = RoundedCornerShape(12.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, LunaMint.copy(alpha = 0.7f)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.testTag("import_ffx_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FileUpload,
-                        contentDescription = null,
-                        tint = LunaMint,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.import_ffx),
-                        color = LunaMint,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
+            OutlinedButton(
+                onClick = onImportCcClick,
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, LunaMint.copy(alpha = 0.7f)),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.testTag("import_cc_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FileUpload,
+                    contentDescription = null,
+                    tint = LunaMint,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.import_cc),
+                    color = LunaMint,
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
         }
 
@@ -179,14 +158,14 @@ fun LibraryScreen(
             onValueChange = { searchQuery = it },
             placeholder = {
                 Text(
-                    text = "Search .ffx, .cube LUT, ADBE module, or tag...",
+                    text = "Search XML CC, .cube LUT, or tag...",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Filled.Search,
-                    contentDescription = "Search presets",
+                    contentDescription = "Search CCs",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
@@ -203,8 +182,40 @@ fun LibraryScreen(
                 .testTag("library_search_input"),
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
+        // Sort Row: Recent / A-Z / Favourites
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Sort:",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            CcSortMode.entries.forEach { mode ->
+                val sel = sortMode == mode
+                FilterChip(
+                    selected = sel,
+                    onClick = { sortMode = mode },
+                    label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = CyberCyan.copy(alpha = 0.2f),
+                        selectedLabelColor = CyberCyan,
+                        containerColor = ObsidianSurfaceContainer,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Category / Folder Filter Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -212,10 +223,11 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             filterOptions.forEach { category ->
-                val selected = selectedFilter == category
+                val isMyCcTab = category.startsWith("My CCs")
+                val selected = selectedFilter == category || (isMyCcTab && selectedFilter.startsWith("My CCs"))
                 FilterChip(
                     selected = selected,
-                    onClick = { selectedFilter = category },
+                    onClick = { selectedFilter = if (isMyCcTab) "My CCs" else category },
                     label = { Text(category, style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = LunaMintContainer,
@@ -233,7 +245,7 @@ fun LibraryScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         when (presetsState) {
             is UiState.Loading -> {
@@ -256,278 +268,68 @@ fun LibraryScreen(
                 }
             }
             is UiState.Success -> {
-                val filtered = remember(presetsState.data, searchQuery, selectedFilter) {
-                    presetsState.data.filter { preset ->
-                        val matchesCategory = when (selectedFilter) {
-                            "All" -> true
-                            "Favorites" -> preset.isFavorite
-                            "3D LUT" -> preset.presetFormat == "CUBE_LUT" || preset.lutSize >= 2
-                            "FFX" -> preset.presetFormat != "CUBE_LUT"
-                            else -> preset.category == selectedFilter
+                val filtered = remember(presetsState.data, searchQuery, selectedFilter, sortMode) {
+                    val base = presetsState.data.filter { preset ->
+                        val matchesCategory = when {
+                            selectedFilter == "All" -> true
+                            selectedFilter.startsWith("My CCs") -> preset.isUserCc()
+                            selectedFilter == "Favourites" -> preset.isFavorite
+                            selectedFilter == "3D LUT" -> preset.presetFormat == "CUBE_LUT" || preset.lutSize >= 2
+                            selectedFilter == "XML CC" -> preset.presetFormat != "CUBE_LUT"
+                            else -> preset.category == selectedFilter || preset.folderName.equals(selectedFilter, ignoreCase = true)
                         }
                         val q = searchQuery.trim().lowercase(Locale.US)
                         val matchesQuery = q.isEmpty() ||
                             preset.name.lowercase(Locale.US).contains(q) ||
                             preset.fileName.lowercase(Locale.US).contains(q) ||
+                            preset.folderName.lowercase(Locale.US).contains(q) ||
                             preset.effectModules.any { it.lowercase(Locale.US).contains(q) } ||
                             preset.tags.any { it.lowercase(Locale.US).contains(q) }
                         matchesCategory && matchesQuery
                     }
-                }
-
-                if (filtered.isEmpty()) {
-                    EmptyVaultCard(
-                        hasAny = presetsState.data.isNotEmpty(),
-                        onImportClick = onImportFfxClick,
-                        onSeedStarterPack = onSeedStarterPack,
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(filtered, key = { it.id }) { preset ->
-                            VaultPresetCard(
-                                preset = preset,
-                                isActive = preset.id == activePresetId,
-                                onApply = { onApplyPreset(preset) },
-                                onToggleFavorite = { onToggleFavorite(preset) },
-                                onInspect = { inspectingPreset = preset to false },
-                                onExportFfx = { onExportFfxFile(preset) },
-                                onDelete = { deletingPreset = preset },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    inspectingPreset?.let { (preset, isNew) ->
-        PresetMetadataDialog(
-            initial = preset,
-            isNew = isNew,
-            onDismiss = { inspectingPreset = null },
-            onSave = { updated ->
-                onSavePreset(updated, isNew)
-                inspectingPreset = null
-            },
-        )
-    }
-
-    deletingPreset?.let { preset ->
-        AlertDialog(
-            onDismissRequest = { deletingPreset = null },
-            containerColor = ObsidianSurfaceHigh,
-            title = { Text("Delete Preset?", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Text(
-                    "Remove \"${preset.name}\" (${preset.fileName}) from LUNA Vault?",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeletePreset(preset.id)
-                        deletingPreset = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingPreset = null }) { Text("Cancel") }
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun VaultPresetCard(
-    preset: FfxPreset,
-    isActive: Boolean,
-    onApply: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onInspect: () -> Unit,
-    onExportFfx: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val borderColor = if (isActive) LunaMint else OutlineSubtle
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(ObsidianSurfaceContainer)
-            .border(1.5.dp, borderColor, RoundedCornerShape(18.dp))
-            .clickable(onClick = onApply)
-            .padding(16.dp)
-            .testTag("preset_card_${preset.id}"),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isActive) LunaMintContainer else DeepVioletContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.AutoFixHigh,
-                    contentDescription = null,
-                    tint = if (isActive) LunaMint else ElectricViolet,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = preset.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        color = if (preset.presetFormat == "CUBE_LUT") LunaMintContainer else DeepVioletContainer,
-                        shape = RoundedCornerShape(6.dp),
-                    ) {
-                        Text(
-                            text = if (preset.presetFormat == "CUBE_LUT") "3D LUT" else "FFX",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (preset.presetFormat == "CUBE_LUT") LunaMint else CyberCyan,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    when (sortMode) {
+                        CcSortMode.RECENT -> base.sortedByDescending { maxOf(it.updatedAtMillis, it.createdAtMillis) }
+                        CcSortMode.NAME_AZ -> base.sortedBy { it.name.lowercase(Locale.US) }
+                        CcSortMode.FAVOURITES -> base.sortedWith(
+                            compareByDescending<CcPreset> { it.isFavorite }
+                                .thenByDescending { maxOf(it.updatedAtMillis, it.createdAtMillis) }
                         )
                     }
                 }
-                Text(
-                    text = preset.fileName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CyberCyan.copy(alpha = 0.85f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
 
-            IconButton(
-                onClick = onToggleFavorite,
-                modifier = Modifier.minimumInteractiveComponentSize(),
-            ) {
-                Icon(
-                    imageVector = if (preset.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = if (preset.isFavorite) "Unfavorite" else "Favorite",
-                    tint = if (preset.isFavorite) StudioAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        if (preset.description.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = preset.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (preset.unsupportedModules.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                color = DeepAmberContainer,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = StudioAmber, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Desktop plugin(s): ${preset.unsupportedModules.first()} — export as .cube LUT for exact match",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 2,
-                    )
-                }
-            }
-        }
+                    item(key = "add_more_cc_top") {
+                        AddMoreCcCard(onClick = onImportCcClick)
+                    }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            preset.effectModules.take(3).forEach { module ->
-                Surface(
-                    color = ObsidianSurface,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.border(1.dp, OutlineSubtle, RoundedCornerShape(8.dp)),
-                ) {
-                    Text(
-                        text = module,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-            if (preset.lutSize >= 2) {
-                Surface(color = LunaMintContainer, shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        text = "${preset.lutSize}³ Cube",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LunaMint,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Button(
-                onClick = onApply,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = LunaMint,
-                    contentColor = ObsidianBackground,
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (isActive) "Open in Editor" else "Apply to Timeline", style = MaterialTheme.typography.labelLarge)
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onInspect) {
-                    Icon(Icons.Filled.Info, contentDescription = "Inspect preset metadata", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = onExportFfx) {
-                    Icon(Icons.Filled.Download, contentDescription = "Export preset descriptor", tint = CyberCyan)
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete preset", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+                    if (filtered.isEmpty()) {
+                        item(key = "empty_vault_state") {
+                            EmptyVaultCard(
+                                hasAny = presetsState.data.isNotEmpty(),
+                                isMyCcsFilter = selectedFilter.startsWith("My CCs"),
+                                onImportClick = onImportCcClick,
+                                onSeedStarterPack = onSeedStarterPack,
+                            )
+                        }
+                    } else {
+                        items(filtered, key = { it.id.ifBlank { it.fileName + it.name } }) { preset ->
+                            CcLibraryCard(
+                                cc = preset,
+                                isActive = preset.id.isNotBlank() && preset.id == activePresetId,
+                                folderLabel = preset.folderName.ifBlank { "My CCs" },
+                                onTapApply = { onApplyPreset(preset) },
+                                onToggleFavorite = { onToggleFavorite(preset) },
+                                onRename = { newName -> onRenamePreset(preset, newName) },
+                                onDuplicate = { onDuplicatePreset(preset) },
+                                onShareXml = { onExportXmlFile(preset) },
+                                onDelete = { onDeletePreset(preset.id) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -537,13 +339,14 @@ private fun VaultPresetCard(
 @Composable
 private fun EmptyVaultCard(
     hasAny: Boolean,
+    isMyCcsFilter: Boolean,
     onImportClick: () -> Unit,
     onSeedStarterPack: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 24.dp)
+            .padding(top = 8.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(ObsidianSurfaceContainer)
             .border(1.dp, OutlineSubtle, RoundedCornerShape(20.dp))
@@ -561,19 +364,27 @@ private fun EmptyVaultCard(
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = if (hasAny) "No matching presets" else "Your LUNA Vault is Empty",
+            text = when {
+                isMyCcsFilter -> "No Saved CCs Yet"
+                hasAny -> "No matching CCs"
+                else -> "Your LUNA CC Vault is Empty"
+            },
             style = MaterialTheme.typography.titleLarge,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (hasAny) "Clear your search filter or switch preset tabs." else "Import a .ffx, .aep, .json, .xml, .nv, .zip preset or 3D .cube LUT.",
+            text = when {
+                isMyCcsFilter -> "Tap + Add More above to import .xml, .cc, .xml.cc, or .zip packs, or save a CC from the Editor."
+                hasAny -> "Clear your search filter or switch CC tabs."
+                else -> "Import .xml, .cc, .xml.cc, .zip bundles or 3D .cube LUTs."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (!hasAny) {
             Spacer(modifier = Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onImportClick) { Text("Import .ffx / .cube") }
+                OutlinedButton(onClick = onImportClick) { Text("+ Add XML CC") }
                 Button(
                     onClick = onSeedStarterPack,
                     colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
@@ -581,58 +392,4 @@ private fun EmptyVaultCard(
             }
         }
     }
-}
-
-@Composable
-private fun PresetMetadataDialog(
-    initial: FfxPreset,
-    isNew: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (FfxPreset) -> Unit,
-) {
-    var name by remember { mutableStateOf(initial.name) }
-    var description by remember { mutableStateOf(initial.description) }
-    var category by remember { mutableStateOf(initial.category) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = ObsidianSurfaceHigh,
-        title = {
-            Text(if (isNew) "New LUNA Preset" else "Preset Inspector (Read-Only FX)", style = MaterialTheme.typography.titleLarge)
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Notes") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PresetCategory.entries.forEach { cat ->
-                        FilterChip(selected = category == cat.label, onClick = { category = cat.label }, label = { Text(cat.label, style = MaterialTheme.typography.labelSmall) })
-                    }
-                }
-                if (initial.rawHeaderSnippet.isNotBlank()) {
-                    Surface(
-                        color = ObsidianSurface,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, OutlineStrong, RoundedCornerShape(10.dp)),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text("DECODED STREAM (${initial.ffxVersion})", style = MaterialTheme.typography.labelSmall, color = LunaMint)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(initial.rawHeaderSnippet, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(initial.copy(name = name.trim().ifBlank { initial.name }, category = category, description = description.trim())) },
-                colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
-            ) { Text("Save Metadata") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
 }

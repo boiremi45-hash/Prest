@@ -1,0 +1,159 @@
+package com.example.data.model
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+enum class PresetCategory(val label: String) {
+    COLOR_GRADE("Color Grade"),
+    MOTION_SHAKE("Motion & Shake"),
+    GLOW_OPTICS("Glow & Optics"),
+    FILM_RETRO("Film & Retro"),
+    TRANSFORM("Transform"),
+    CUSTOM_CC("Custom XML CC");
+
+    companion object {
+        fun fromLabel(label: String): PresetCategory =
+            entries.firstOrNull { it.label.equals(label, ignoreCase = true) } ?: CUSTOM_CC
+    }
+}
+
+enum class CcSortMode(val label: String) {
+    RECENT("Recent"),
+    NAME_AZ("A-Z"),
+    FAVOURITES("Favourites"),
+}
+
+@Serializable
+data class CcPreset(
+    val id: String = "",
+    val name: String = "",
+    val fileName: String = "",
+    val category: String = PresetCategory.COLOR_GRADE.label,
+    val description: String = "",
+    val sourceType: String = "studio", // "studio" (built-in) vs "imported_xml" / "imported_cube" / "user_cc" (My CCs)
+    val presetFormat: String = "XML_CC", // "XML_CC" | "CUBE_LUT"
+    val ccVersion: String = "LUNA XML CC v1",
+    val effectModules: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val isFavorite: Boolean = false,
+    val brightness: Double = 0.0,        // -1.0 .. 1.0
+    val exposure: Double = 0.0,          // -1.0 .. 1.0
+    val contrast: Double = 0.0,          // -1.0 .. 1.0
+    val saturation: Double = 0.0,        // -100.0 .. 100.0
+    val hueShift: Double = 0.0,          // -180.0 .. 180.0
+    val temperature: Double = 0.0,       // -1.0 .. 1.0
+    val tint: Double = 0.0,              // -1.0 .. 1.0
+    val highlights: Double = 0.0,        // -1.0 .. 1.0
+    val shadows: Double = 0.0,           // -1.0 .. 1.0
+    val vignetteIntensity: Double = 0.0, // 0.0 .. 1.0
+    val glowIntensity: Double = 0.0,     // 0.0 .. 1.0
+    val grainAmount: Double = 0.0,       // 0.0 .. 1.0
+    val blurRadius: Double = 0.0,        // 0.0 .. 25.0
+    val zoomPulse: Double = 0.0,         // 0.0 .. 1.0
+    val shakeIntensity: Double = 0.0,    // 0.0 .. 1.0
+    val rotationDegrees: Double = 0.0,   // -180.0 .. 180.0
+    val speedMultiplier: Double = 1.0,   // 0.25 .. 4.0
+    val letterboxRatio: Double = 0.0,    // 0.0 .. 0.35
+    val lutSize: Int = 0,
+    val lutData: String = "",
+    val colorTintHex: String = "#000000",
+    val curvesJson: String = "",
+    val hslJson: String = "",
+    val rawHeaderSnippet: String = "",
+    val keyframesJson: String = "",
+    val folderName: String = "My CCs",
+    val usageCount: Long = 0L,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+) {
+    fun isUserCc(): Boolean = sourceType != "studio"
+
+    fun hasAnyVisualEffect(): Boolean =
+        id.isNotBlank() ||
+            name.isNotBlank() ||
+            kotlin.math.abs(brightness) > 0.005 ||
+            kotlin.math.abs(exposure) > 0.005 ||
+            kotlin.math.abs(contrast) > 0.005 ||
+            kotlin.math.abs(saturation) > 0.2 ||
+            kotlin.math.abs(hueShift) > 0.2 ||
+            kotlin.math.abs(temperature) > 0.005 ||
+            kotlin.math.abs(tint) > 0.005 ||
+            kotlin.math.abs(highlights) > 0.005 ||
+            kotlin.math.abs(shadows) > 0.005 ||
+            vignetteIntensity > 0.005 ||
+            glowIntensity > 0.005 ||
+            grainAmount > 0.005 ||
+            blurRadius > 0.05 ||
+            zoomPulse > 0.005 ||
+            shakeIntensity > 0.005 ||
+            kotlin.math.abs(rotationDegrees) > 0.1 ||
+            lutData.isNotBlank() ||
+            curvesJson.isNotBlank() ||
+            hslJson.isNotBlank()
+
+    fun decodeCurves(): RgbCurvesSpec? = decodeCurves(curvesJson)
+
+    fun decodeHsl(): Map<HslColorBand, HslBandValue> = decodeHsl(hslJson)
+
+    fun clamped(): CcPreset = copy(
+        name = name.trim().take(80).ifEmpty { "Untitled CC" },
+        fileName = fileName.trim().take(120).ifEmpty { "untitled_cc.xml" },
+        category = PresetCategory.fromLabel(category).label,
+        description = description.trim().take(400),
+        presetFormat = if (presetFormat == "CUBE_LUT") "CUBE_LUT" else "XML_CC",
+        ccVersion = ccVersion.trim().take(40).ifEmpty { "LUNA XML CC v1" },
+        effectModules = effectModules.take(16).map { it.take(80) },
+        tags = tags.take(10).map { it.take(32) },
+        brightness = brightness.coerceIn(-1.0, 1.0),
+        exposure = exposure.coerceIn(-1.0, 1.0),
+        contrast = contrast.coerceIn(-1.0, 1.0),
+        saturation = saturation.coerceIn(-100.0, 100.0),
+        hueShift = hueShift.coerceIn(-180.0, 180.0),
+        temperature = temperature.coerceIn(-1.0, 1.0),
+        tint = tint.coerceIn(-1.0, 1.0),
+        highlights = highlights.coerceIn(-1.0, 1.0),
+        shadows = shadows.coerceIn(-1.0, 1.0),
+        vignetteIntensity = vignetteIntensity.coerceIn(0.0, 1.0),
+        glowIntensity = glowIntensity.coerceIn(0.0, 1.0),
+        grainAmount = grainAmount.coerceIn(0.0, 1.0),
+        blurRadius = blurRadius.coerceIn(0.0, 25.0),
+        zoomPulse = zoomPulse.coerceIn(0.0, 1.0),
+        shakeIntensity = shakeIntensity.coerceIn(0.0, 1.0),
+        rotationDegrees = rotationDegrees.coerceIn(-180.0, 180.0),
+        speedMultiplier = speedMultiplier.coerceIn(0.25, 4.0),
+        letterboxRatio = letterboxRatio.coerceIn(0.0, 0.35),
+        lutSize = lutSize.coerceIn(0, 65),
+        colorTintHex = colorTintHex.trim().takeIf { it.startsWith("#") && it.length in 7..9 } ?: "#000000",
+        curvesJson = curvesJson.take(12_000),
+        hslJson = hslJson.take(8_000),
+        rawHeaderSnippet = rawHeaderSnippet.take(1000),
+        keyframesJson = keyframesJson.take(12_000),
+        folderName = folderName.trim().take(48).ifEmpty { "My CCs" },
+        usageCount = usageCount.coerceAtLeast(0L),
+    )
+
+    companion object {
+        val ccJsonCodec = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            isLenient = true
+        }
+
+        fun decodeCurves(raw: String): RgbCurvesSpec? {
+            if (raw.isBlank()) return null
+            return runCatching { ccJsonCodec.decodeFromString<RgbCurvesSpec>(raw) }.getOrNull()
+        }
+
+        fun decodeHsl(raw: String): Map<HslColorBand, HslBandValue> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching { ccJsonCodec.decodeFromString<Map<HslColorBand, HslBandValue>>(raw) }.getOrDefault(emptyMap())
+        }
+
+        fun encodeCurves(spec: RgbCurvesSpec): String =
+            if (spec.isIdentity()) "" else ccJsonCodec.encodeToString(spec)
+
+        fun encodeHsl(hsl: Map<HslColorBand, HslBandValue>): String =
+            if (hsl.isEmpty()) "" else ccJsonCodec.encodeToString(hsl)
+    }
+}

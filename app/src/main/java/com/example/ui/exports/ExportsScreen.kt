@@ -213,7 +213,7 @@ fun ExportsScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Open a project in the Editor tab, apply an .ffx or .cube preset layer, and tap Share/Export to download a high-quality MP4.",
+                            text = "Open a project in the Editor tab, apply an XML CC or .cube color grade, and tap Export to save a high-quality MP4.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

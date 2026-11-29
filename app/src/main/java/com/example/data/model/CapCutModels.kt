@@ -1152,6 +1152,8 @@ data class VideoClipSegment(
     val removeBackground: Boolean = false,
     val depthAmount: Float = 0f,
     val motionTrackEnabled: Boolean = false,
+    val ccPreset: CcPreset? = null,
+    val ccIntensity: Float = 1.0f,
 ) {
     fun baseDurationMs(): Long = if (isFrozen) {
         freezeDurationMs.coerceAtLeast(500L)
@@ -1194,7 +1196,8 @@ data class TimelineSnapshot(
     val audioTracks: List<AudioTrackItem> = emptyList(),
     val textTracks: List<TextTrackItem> = emptyList(),
     val adjust: AdjustSettings = AdjustSettings(),
-    val activePreset: FfxPreset = FfxPreset(),
+    val activePreset: CcPreset = CcPreset(),
+    val ccEnabled: Boolean = true,
     val filterIntensity: Float = 1.0f,
     val hasEndingCard: Boolean = false,
     val canvasBackgroundArgb: Long = 0xFF05060AL,
@@ -1252,6 +1255,23 @@ data class TimelineSnapshot(
 
     fun isAudioTrackMuted(trackIndex: Int): Boolean =
         trackConfigFor(TimelineTrackKind.AUDIO, trackIndex)?.isMuted == true
+
+    fun effectiveCcFor(clip: VideoClipSegment?): CcPreset? {
+        if (!ccEnabled) return null
+        val c = clip?.ccPreset
+        if (c != null && c.hasAnyVisualEffect()) return c
+        return activePreset.takeIf { it.hasAnyVisualEffect() }
+    }
+
+    fun effectiveCcIntensityFor(clip: VideoClipSegment?): Float {
+        if (!ccEnabled) return 0f
+        val c = clip?.ccPreset
+        return if (c != null && c.hasAnyVisualEffect()) {
+            clip.ccIntensity.coerceIn(0f, 1f)
+        } else {
+            filterIntensity.coerceIn(0f, 1f)
+        }
+    }
 }
 
 @Serializable

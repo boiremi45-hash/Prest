@@ -2,7 +2,7 @@ package com.example.domain.lut
 
 import android.graphics.Color
 import android.util.Base64
-import com.example.data.model.FfxPreset
+import com.example.data.model.CcPreset
 import com.example.data.model.PresetCategory
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -20,26 +20,26 @@ object CubeLutParser {
         return text.contains("LUT_3D_SIZE") || text.contains("LUT_1D_SIZE")
     }
 
-    fun parseToPreset(fileName: String, text: String): FfxPreset {
+    fun parseToPreset(fileName: String, text: String): CcPreset {
         val parsed = parseCubeText(fileName, text)
         val cleanFileName = fileName.substringAfterLast('/').ifBlank { "grade.cube" }
         val displayTitle = parsed.title.ifBlank {
             cleanFileName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ').trim()
                 .ifBlank { "Imported 3D LUT" }
         }
-        return FfxPreset(
+        return CcPreset(
             name = displayTitle,
             fileName = cleanFileName,
             category = PresetCategory.COLOR_GRADE.label,
             description = "Exact ${parsed.size}x${parsed.size}x${parsed.size} 3D LUT color grade (.cube) applied via OpenGL texture lookup.",
             sourceType = "imported_cube",
             presetFormat = "CUBE_LUT",
-            ffxVersion = "3D LUT (${parsed.size}³)",
+            ccVersion = "3D LUT (${parsed.size}³)",
             effectModules = listOf("3D LUT (${parsed.size}x${parsed.size}x${parsed.size})"),
-            unsupportedModules = emptyList(),
             tags = listOf("cube", "lut", "color-grade"),
             lutSize = parsed.size,
             lutData = parsed.encodedRgbBase64,
+            folderName = "My CCs",
             rawHeaderSnippet = "CUBE 3D LUT • Size ${parsed.size}³ • ${parsed.title}",
         ).clamped()
     }

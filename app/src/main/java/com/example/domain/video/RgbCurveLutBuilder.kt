@@ -1,8 +1,10 @@
 package com.example.domain.video
 
 import com.example.data.model.AdjustSettings
+import com.example.data.model.CcPreset
 import com.example.data.model.CurveChannel
 import com.example.data.model.CurvePoint
+import com.example.data.model.HslBandValue
 import com.example.data.model.HslColorBand
 import com.example.data.model.RgbCurvesSpec
 import kotlin.math.PI
@@ -56,8 +58,52 @@ object RgbCurveLutBuilder {
      * - RGB Curves (White / Red / Green / Blue)
      * - Tone Adjustments (Highlights, Shadows, Whites, Blacks, Brilliance, Fade)
      * - Color Wheels (Lift / Gamma / Gain)
-     * - Optional base LUT blend (for LUNA .cube/.ffx Filters combined with CapCut Adjust)
+     * - Optional base LUT blend (for LUNA .cube / XML CC Filters combined with LUNA Adjust)
      */
+    fun mergeCcIntoAdjust(
+        adjust: AdjustSettings,
+        cc: CcPreset?,
+        intensity: Float,
+    ): AdjustSettings {
+        if (cc == null || intensity <= 0.01f) return adjust
+        val fi = intensity.coerceIn(0f, 1f)
+        val mergedHsl = adjust.hsl.toMutableMap()
+        cc.decodeHsl().forEach { (band, ccVal) ->
+            val cur = mergedHsl[band] ?: HslBandValue()
+            mergedHsl[band] = HslBandValue(
+                hue = (cur.hue + ccVal.hue * fi).coerceIn(-50f, 50f),
+                saturation = (cur.saturation + ccVal.saturation * fi).coerceIn(-50f, 50f),
+                lightness = (cur.lightness + ccVal.lightness * fi).coerceIn(-50f, 50f),
+            )
+        }
+        val ccCurves = cc.decodeCurves()
+        val mergedCurves = if (ccCurves != null && !ccCurves.isIdentity()) {
+            fun blendChannel(basePts: List<CurvePoint>, ccPts: List<CurvePoint>): List<CurvePoint> {
+                val samples = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+                return samples.map { x ->
+                    val baseY = evaluateCurve(basePts, x)
+                    val ccY = evaluateCurve(ccPts, x)
+                    val delta = (ccY - x) * fi
+                    CurvePoint(x, (baseY + delta).coerceIn(0f, 1f))
+                }
+            }
+            RgbCurvesSpec(
+                white = blendChannel(adjust.rgbCurves.white, ccCurves.white),
+                red = blendChannel(adjust.rgbCurves.red, ccCurves.red),
+                green = blendChannel(adjust.rgbCurves.green, ccCurves.green),
+                blue = blendChannel(adjust.rgbCurves.blue, ccCurves.blue),
+            )
+        } else {
+            adjust.rgbCurves
+        }
+        return adjust.copy(
+            highlights = (adjust.highlights + (cc.highlights * 50.0 * fi).toFloat()).coerceIn(-50f, 50f),
+            shadows = (adjust.shadows + (cc.shadows * 50.0 * fi).toFloat()).coerceIn(-50f, 50f),
+            hsl = mergedHsl,
+            rgbCurves = mergedCurves,
+        )
+    }
+
     fun buildCombinedLut(
         adjust: AdjustSettings,
         baseCube: Array<Array<IntArray>>? = null,

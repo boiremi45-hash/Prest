@@ -129,7 +129,7 @@ fun CapCutMainBottomBar(
         ToolbarActionItem(Icons.Filled.AutoAwesome, "Effects", "menu_effects") { onOpenSheet(ActiveEditorSheet.EFFECTS) }
         ToolbarActionItem(Icons.Filled.Layers, "Layer", "menu_overlay") { onOpenSheet(ActiveEditorSheet.OVERLAY) }
         ToolbarActionItem(Icons.Filled.ClosedCaption, "Captions", "menu_captions") { onOpenSheet(ActiveEditorSheet.CAPTIONS) }
-        ToolbarActionItem(Icons.Filled.FilterVintage, "Filters", "menu_filters", highlightColor = LunaMint) {
+        ToolbarActionItem(Icons.Filled.FilterVintage, "CC", "menu_filters", highlightColor = LunaMint) {
             onOpenSheet(ActiveEditorSheet.FILTERS)
         }
         ToolbarActionItem(Icons.Filled.Tune, "Adjust", "menu_adjust") { onOpenSheet(ActiveEditorSheet.ADJUST) }

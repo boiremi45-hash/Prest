@@ -4,8 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
+import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
-import com.example.data.model.FfxPreset
 import com.example.data.model.PresetCategory
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -55,9 +55,9 @@ class PresetRepositoryTest {
 
     @Test
     fun createUpdateFavoriteAndDelete_presetLifecycleWorks() = runBlocking {
-        val preset = FfxPreset(
+        val preset = CcPreset(
             name = "Sunset Halation",
-            fileName = "sunset_halation.ffx",
+            fileName = "sunset_halation.xml",
             category = PresetCategory.GLOW_OPTICS.label,
             glowIntensity = 0.6,
             contrast = 0.25,

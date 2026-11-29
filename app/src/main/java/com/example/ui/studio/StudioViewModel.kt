@@ -21,7 +21,7 @@ import com.example.data.model.CurveSpeedPreset
 import com.example.data.model.EasingGraph
 import com.example.data.model.EditorLayoutMode
 import com.example.data.model.ExportRecord
-import com.example.data.model.FfxPreset
+import com.example.data.model.CcPreset
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.KeyframeNode
 import com.example.data.model.LunaEffectsCatalog
@@ -61,7 +61,7 @@ import com.example.data.model.computeTrackSpans
 import com.example.data.model.defaultTimelineTracks
 import com.example.data.model.fillCanvasZoomPercent
 import com.example.data.repository.PresetRepository
-import com.example.domain.ffx.FfxParser
+import com.example.domain.cc.XmlCcParser
 import com.example.domain.video.ExportConfig
 import com.example.domain.video.ExportUiState
 import com.example.domain.video.ProxyEffectPreviewCache
@@ -110,12 +110,12 @@ class StudioViewModel(
     private val exportManager: VideoExportManager,
 ) : ViewModel() {
 
-    val presetsState: StateFlow<UiState<List<FfxPreset>>> = repository.observePresets()
-        .map<List<FfxPreset>, UiState<List<FfxPreset>>> { UiState.Success(it) }
+    val presetsState: StateFlow<UiState<List<CcPreset>>> = repository.observePresets()
+        .map<List<CcPreset>, UiState<List<CcPreset>>> { UiState.Success(it) }
         .catch { error ->
             if (error is CancellationException) throw error
-            Log.w(TAG, "Error observing presets", error)
-            emit(UiState.Error(error.message ?: "Failed to load preset library"))
+            Log.w(TAG, "Error observing CCs", error)
+            emit(UiState.Error(error.message ?: "Failed to load CC library"))
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
@@ -127,7 +127,7 @@ class StudioViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    private val starterPreset = PresetRepository.starterFfxPresets().first()
+    private val starterPreset = PresetRepository.starterCcPresets().first()
     private val _selectedVideo = MutableStateFlow<VideoMetadata?>(null)
     val selectedVideo: StateFlow<VideoMetadata?> = _selectedVideo.asStateFlow()
 
@@ -149,14 +149,15 @@ class StudioViewModel(
     private val _snapshot = MutableStateFlow(
         TimelineSnapshot(
             clips = listOf(VideoClipSegment(id = "clip_main_1", displayName = "Import Video Clip")),
-            activePreset = starterPreset,
+            activePreset = CcPreset(),
+            ccEnabled = true,
         )
     )
     val snapshot: StateFlow<TimelineSnapshot> = _snapshot.asStateFlow()
 
-    val activePreset: StateFlow<FfxPreset> = _snapshot
+    val activePreset: StateFlow<CcPreset> = _snapshot
         .map { it.activePreset }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, starterPreset)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, CcPreset())
 
     private val _selectedClipId = MutableStateFlow<String?>(null)
     val selectedClipId: StateFlow<String?> = _selectedClipId.asStateFlow()
@@ -275,6 +276,13 @@ class StudioViewModel(
     fun postStatusMessage(message: String) { _statusMessage.value = message }
     fun toggleBypass() { _bypassEffects.value = !_bypassEffects.value }
 
+    fun toggleCcEnabled() {
+        val next = !_snapshot.value.ccEnabled
+        ProxyEffectPreviewCache.invalidateAll()
+        mutate(pushHistory = false) { it.copy(ccEnabled = next) }
+        _statusMessage.value = if (next) "CC ON" else "CC OFF"
+    }
+
     fun setPreviewQuality(quality: PreviewQuality) {
         _previewQuality.value = quality
         _autoDroppedTo360p.value = false
@@ -363,7 +371,7 @@ class StudioViewModel(
         aspect: AspectPreset,
         resolutionLabel: String,
         fps: Int,
-        preset: FfxPreset = starterPreset,
+        preset: CcPreset = CcPreset(),
     ) {
         hasModifiedInSession = true
         val newId = UUID.randomUUID().toString()
@@ -396,12 +404,13 @@ class StudioViewModel(
         _snapshot.value = TimelineSnapshot(
             clips = listOf(VideoClipSegment(id = UUID.randomUUID().toString(), displayName = "Import Video Clip")),
             activePreset = preset,
+            ccEnabled = true,
         )
         _playheadMs.value = 0L
         saveProjectImmediately()
     }
 
-    fun openProjectSummary(project: LunaProjectSummary, presets: List<FfxPreset>, context: Context? = null) {
+    fun openProjectSummary(project: LunaProjectSummary, presets: List<CcPreset>, context: Context? = null) {
         hasModifiedInSession = true
         viewModelScope.launch {
             val loaded = repository.loadProjectState(project.id).getOrNull()
@@ -413,8 +422,10 @@ class StudioViewModel(
                 _aspectPreset.value = project.aspectPreset
                 _projectResolution.value = project.resolutionLabel
                 _projectFps.value = project.fps
-                val matched = presets.firstOrNull { it.name == project.activePresetName } ?: _snapshot.value.activePreset
-                applyPreset(matched)
+                val matched = presets.firstOrNull { it.name == project.activePresetName }
+                if (matched != null) {
+                    applyPreset(matched)
+                }
             }
         }
     }
@@ -472,7 +483,8 @@ class StudioViewModel(
                     _clipThumbnails.value = emptyMap()
                     _snapshot.value = TimelineSnapshot(
                         clips = listOf(VideoClipSegment(id = UUID.randomUUID().toString(), displayName = "Import Video Clip")),
-                        activePreset = starterPreset,
+                        activePreset = CcPreset(),
+                        ccEnabled = true,
                     )
                     _playheadMs.value = 0L
                 }
@@ -2585,14 +2597,15 @@ class StudioViewModel(
             val spd = ts.clampedCapCutSpeed()
             val rot = ts.clampedCapCutRotateDeg()
             val stretch = ts.clampedCapCutStretchSec()
-            FfxPreset(
+            CcPreset(
                 name = "LUNA Cut Timeslice Ghost",
-                fileName = "luna_cut_timeslice.ffx",
+                fileName = "luna_cut_timeslice.xml",
                 category = PresetCategory.MOTION_SHAKE.label,
                 description = "LUNA Cut Timeslice: 3-Frame Ghost Trail (Amount ${amt.toInt()}, Speed ${spd.toInt()}, Rotate ${rot.toInt()}°) + Stretch Left ${String.format(java.util.Locale.US, "%.2fs", stretch)}",
-                sourceType = "studio_timeslice",
-                presetFormat = "FFX",
-                ffxVersion = "LUNA Timeslice v3",
+                sourceType = "user_cc",
+                presetFormat = "XML_CC",
+                ccVersion = "LUNA XML CC v1",
+                folderName = "My CCs",
                 effectModules = listOf("Ghost Trail", "Stretch Left", "All Videos V1+V2"),
                 tags = listOf("LUNA", "Timeslice", "LUNA Cut", "Ghost"),
                 rotationDegrees = rot.toDouble().coerceIn(-20.0, 20.0),
@@ -2600,23 +2613,24 @@ class StudioViewModel(
                 shakeIntensity = (amt / 100.0) * 0.15,
             )
         } else {
-            FfxPreset(
+            CcPreset(
                 name = "LUNA Node Time Slice ${ts.clampedSliceCount()}x",
-                fileName = "luna_node_timeslice.ffx",
+                fileName = "luna_node_timeslice.xml",
                 category = PresetCategory.MOTION_SHAKE.label,
                 description = "LUNA Node Time Slice: Count=${ts.clampedSliceCount()}, Angle=${ts.clampedAngleDeg().toInt()}°, Interval=${ts.clampedFrameInterval()}, Offset=${ts.clampedFrameOffset()}, Feather=${String.format(java.util.Locale.US, "%.2f", ts.clampedFeather())}, Animate=${ts.animate}",
-                sourceType = "studio_timeslice",
-                presetFormat = "FFX",
-                ffxVersion = "LUNA Timeslice v3",
+                sourceType = "user_cc",
+                presetFormat = "XML_CC",
+                ccVersion = "LUNA XML CC v1",
+                folderName = "My CCs",
                 effectModules = listOf("Time Slice", "LUNA Node"),
                 tags = listOf("LUNA", "Timeslice", "LUNA Node", "Viral"),
             )
         }
         viewModelScope.launch {
             repository.createPreset(preset).onSuccess {
-                _statusMessage.value = "Saved \"${preset.name}\" to Preset Vault"
+                _statusMessage.value = "Saved \"${preset.name}\" to My CCs"
             }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "Could not save Timeslice preset"
+                _statusMessage.value = err.localizedMessage ?: "Could not save CC"
             }
         }
     }
@@ -2709,20 +2723,139 @@ class StudioViewModel(
                 smoothReverseGroupId = null,
                 smoothReverseConfig = null,
                 timeslice = TimesliceSettings(),
+                ccPreset = null,
+                ccIntensity = 1.0f,
                 keyframes = emptyList(),
                 volumeKeyframes = emptyList(),
             )
         }
+        ProxyEffectPreviewCache.invalidateClip(targetId)
         _statusMessage.value = "Reset selected clip settings"
     }
 
-    fun applyPreset(preset: FfxPreset) {
-        mutate { it.copy(activePreset = preset, filterIntensity = 1.0f) }
-        _bypassEffects.value = false
+    fun applyPreset(preset: CcPreset) {
+        val targetClip = activeClipAtPlayhead()
+        val targetLocked = _snapshot.value.isVideoTrackLocked(targetClip.trackIndex)
+        mutate { s ->
+            val recents = if (preset.id.isNotBlank()) (listOf(preset.id) + s.presetRecentIds).distinct().take(16) else s.presetRecentIds
+            val updatedClips = if (!targetLocked) {
+                s.clips.map { c ->
+                    if (c.id == targetClip.id) c.copy(ccPreset = preset, ccIntensity = 1.0f) else c
+                }
+            } else s.clips
+            s.copy(
+                clips = updatedClips,
+                activePreset = preset,
+                filterIntensity = 1.0f,
+                ccEnabled = true,
+                presetRecentIds = recents,
+            )
+        }
+        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+        if (preset.id.isNotBlank()) {
+            viewModelScope.launch { repository.incrementUsage(preset.id) }
+        }
     }
 
     fun setFilterIntensity(intensity: Float) {
-        mutate(pushHistory = false) { it.copy(filterIntensity = intensity.coerceIn(0f, 1f)) }
+        val safe = intensity.coerceIn(0f, 1f)
+        val targetClip = activeClipAtPlayhead()
+        mutate(pushHistory = false) { s ->
+            val updatedClips = s.clips.map { c ->
+                if (c.id == targetClip.id) c.copy(ccIntensity = safe) else c
+            }
+            s.copy(clips = updatedClips, filterIntensity = safe)
+        }
+        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+    }
+
+    fun updateSelectedClipCcLive(cc: CcPreset, intensity: Float, commitHistory: Boolean = false) {
+        val targetClip = activeClipAtPlayhead()
+        if (_snapshot.value.isVideoTrackLocked(targetClip.trackIndex)) return
+        val safe = intensity.coerceIn(0f, 1f)
+        mutate(pushHistory = commitHistory) { s ->
+            s.copy(
+                clips = s.clips.map { c ->
+                    if (c.id == targetClip.id) c.copy(ccPreset = cc, ccIntensity = safe) else c
+                },
+                activePreset = cc,
+                filterIntensity = safe,
+                ccEnabled = true,
+            )
+        }
+        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+    }
+
+    fun removeCcFromSelectedClip() {
+        val targetClip = activeClipAtPlayhead()
+        if (_snapshot.value.isVideoTrackLocked(targetClip.trackIndex)) return
+        mutate { s ->
+            s.copy(
+                clips = s.clips.map { c ->
+                    if (c.id == targetClip.id) c.copy(ccPreset = null, ccIntensity = 1.0f) else c
+                },
+                activePreset = CcPreset(),
+                filterIntensity = 1.0f,
+            )
+        }
+        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+        _statusMessage.value = "Removed CC from clip"
+    }
+
+    fun saveSelectedClipCc(
+        name: String,
+        folder: String,
+        asNew: Boolean = true,
+        overrideCc: CcPreset? = null,
+        overrideIntensity: Float? = null,
+    ) {
+        val targetClip = activeClipAtPlayhead()
+        val sourceCc = overrideCc ?: _snapshot.value.effectiveCcFor(targetClip) ?: _snapshot.value.activePreset
+        if (!sourceCc.hasAnyVisualEffect() && sourceCc.name.isBlank()) {
+            _statusMessage.value = "Apply a CC to this clip first"
+            return
+        }
+        val cleanName = name.trim().take(80).ifBlank { "My Custom CC" }
+        val cleanFolder = folder.trim().take(48).ifBlank { "My CCs" }
+        val safeSlug = cleanName.lowercase(java.util.Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "custom_cc" }
+        val ext = if (sourceCc.presetFormat == "CUBE_LUT" && sourceCc.lutData.isNotBlank()) "cube" else "xml"
+        val now = System.currentTimeMillis()
+        val toCreate = sourceCc.copy(
+            id = if (asNew) "" else sourceCc.id,
+            name = cleanName,
+            fileName = "${safeSlug}.$ext",
+            sourceType = "user_cc",
+            presetFormat = if (ext == "cube") "CUBE_LUT" else "XML_CC",
+            ccVersion = "LUNA XML CC v1",
+            folderName = cleanFolder,
+            isFavorite = cleanFolder.equals("Favourites", ignoreCase = true) || sourceCc.isFavorite,
+            createdAtMillis = if (asNew || sourceCc.createdAtMillis <= 0L) now else sourceCc.createdAtMillis,
+            updatedAtMillis = now,
+        ).clamped()
+
+        viewModelScope.launch {
+            repository.createPreset(toCreate).onSuccess { newId ->
+                val saved = toCreate.copy(id = newId)
+                val keepIntensity = (overrideIntensity ?: targetClip.ccIntensity).coerceIn(0f, 1f)
+                mutate(pushHistory = false) { s ->
+                    s.copy(
+                        clips = s.clips.map { c ->
+                            if (c.id == targetClip.id) c.copy(ccPreset = saved, ccIntensity = keepIntensity) else c
+                        },
+                        activePreset = saved,
+                        filterIntensity = keepIntensity,
+                        ccEnabled = true,
+                        presetRecentIds = (listOf(newId) + s.presetRecentIds).distinct().take(16),
+                    )
+                }
+                _statusMessage.value = "Saved \"${saved.name}\" to $cleanFolder"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to save CC"
+            }
+        }
     }
 
     fun addOverlayMedia(context: Context, uri: Uri, isVideo: Boolean) {
@@ -3034,67 +3167,150 @@ class StudioViewModel(
         syncUndoRedoFlags()
     }
 
-    // --- Preset Vault & Import/Export ---
-    fun saveOrCreatePreset(preset: FfxPreset, isNew: Boolean) {
+    // --- XML CC Vault & Import/Export ---
+    fun saveOrCreatePreset(preset: CcPreset, isNew: Boolean) {
         viewModelScope.launch {
             if (isNew || preset.id.isBlank()) {
-                repository.createPreset(preset).onSuccess { newId ->
-                    val created = preset.copy(id = newId)
-                    _statusMessage.value = "Saved \"${preset.name}\" to LUNA library."
+                val clean = preset.copy(sourceType = "user_cc").clamped()
+                repository.createPreset(clean).onSuccess { newId ->
+                    val created = clean.copy(id = newId)
+                    _statusMessage.value = "Saved \"${created.name}\" to My CCs"
                     applyPreset(created)
                 }
             } else {
                 repository.updatePreset(preset).onSuccess {
-                    if (_snapshot.value.activePreset.id == preset.id) applyPreset(preset)
-                    _statusMessage.value = "Updated \"${preset.name}\"."
+                    updateMatchingClipsCc(preset)
+                    _statusMessage.value = "Updated \"${preset.name}\""
                 }
             }
         }
     }
 
-    fun toggleFavorite(preset: FfxPreset) {
+    fun renameCcPreset(preset: CcPreset, newName: String) {
+        val cleanName = newName.trim().take(80)
+        if (cleanName.isBlank()) return
+        val slug = cleanName.lowercase(java.util.Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "renamed_cc" }
+        val ext = if (preset.presetFormat == "CUBE_LUT" && preset.lutData.isNotBlank()) "cube" else "xml"
+        val updated = preset.copy(
+            name = cleanName,
+            fileName = "$slug.$ext",
+            updatedAtMillis = System.currentTimeMillis(),
+        ).clamped()
+        viewModelScope.launch {
+            if (preset.id.isNotBlank()) {
+                repository.updatePreset(updated)
+            }
+            updateMatchingClipsCc(updated)
+            _statusMessage.value = "Renamed to \"${updated.name}\""
+        }
+    }
+
+    fun duplicateCcPreset(preset: CcPreset) {
+        val copyName = "${preset.name.take(70)} (Copy)"
+        val slug = copyName.lowercase(java.util.Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "copied_cc" }
+        val ext = if (preset.presetFormat == "CUBE_LUT" && preset.lutData.isNotBlank()) "cube" else "xml"
+        val now = System.currentTimeMillis()
+        val copyPreset = preset.copy(
+            id = "",
+            name = copyName,
+            fileName = "$slug.$ext",
+            sourceType = "user_cc",
+            folderName = preset.folderName.ifBlank { "My CCs" },
+            usageCount = 0L,
+            createdAtMillis = now,
+            updatedAtMillis = now,
+        ).clamped()
+        viewModelScope.launch {
+            repository.createPreset(copyPreset).onSuccess {
+                _statusMessage.value = "Duplicated \"${preset.name}\""
+            }
+        }
+    }
+
+    private fun updateMatchingClipsCc(updated: CcPreset) {
+        mutate(pushHistory = false) { s ->
+            s.copy(
+                clips = s.clips.map { c ->
+                    if (updated.id.isNotBlank() && c.ccPreset?.id == updated.id) {
+                        c.copy(ccPreset = updated)
+                    } else c
+                },
+                activePreset = if (updated.id.isNotBlank() && s.activePreset.id == updated.id) updated else s.activePreset,
+            )
+        }
+    }
+
+    fun toggleFavorite(preset: CcPreset) {
         if (preset.id.isBlank()) return
         viewModelScope.launch {
             val nextFav = !preset.isFavorite
             repository.toggleFavorite(preset.id, nextFav)
-            if (_snapshot.value.activePreset.id == preset.id) {
-                _snapshot.value = _snapshot.value.copy(activePreset = _snapshot.value.activePreset.copy(isFavorite = nextFav))
-            }
+            updateMatchingClipsCc(preset.copy(isFavorite = nextFav))
         }
     }
 
     fun deletePreset(presetId: String) {
         if (presetId.isBlank()) return
-        viewModelScope.launch { repository.deletePreset(presetId) }
-    }
-
-    fun importFfxFromUri(context: Context, uri: Uri, onImportedAndApplied: () -> Unit = {}) {
         viewModelScope.launch {
-            val parsed = withContext(Dispatchers.IO) {
-                val name = VideoExportManager.queryDisplayName(context, uri) ?: "imported_preset.ffx"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                if (bytes.isEmpty()) null else FfxParser.parseFromBytes(name, bytes)
-            } ?: run {
-                _statusMessage.value = "Could not read selected .ffx or .cube file."
-                return@launch
-            }
-            repository.createPreset(parsed).onSuccess { newId ->
-                val saved = parsed.copy(id = newId)
-                applyPreset(saved)
-                _statusMessage.value = "Imported ${saved.fileName} into LUNA Filters."
-                onImportedAndApplied()
-            }
+            repository.deletePreset(presetId)
+            _statusMessage.value = "Deleted CC"
         }
     }
 
-    fun writeFfxDescriptorToUri(context: Context, preset: FfxPreset, destUri: Uri) {
+    fun importXmlCcsFromUris(
+        context: Context,
+        uris: List<Uri>,
+        applyLastToClip: Boolean = true,
+        onImportedAndApplied: () -> Unit = {},
+    ) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val allParsed = withContext(Dispatchers.IO) {
+                uris.flatMap { uri ->
+                    val name = VideoExportManager.queryDisplayName(context, uri) ?: "imported_cc.xml"
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    if (bytes.isEmpty()) emptyList() else XmlCcParser.parseMultipleFromBytes(name, bytes)
+                }
+            }
+            if (allParsed.isEmpty()) {
+                _statusMessage.value = "Could not read selected XML CC or .zip file."
+                return@launch
+            }
+            var firstSaved: CcPreset? = null
+            var count = 0
+            for (preset in allParsed) {
+                val normalized = preset.copy(
+                    sourceType = if (preset.presetFormat == "CUBE_LUT") "imported_cube" else "imported_xml",
+                    folderName = preset.folderName.ifBlank { "My CCs" },
+                ).clamped()
+                repository.createPreset(normalized).onSuccess { newId ->
+                    val saved = normalized.copy(id = newId)
+                    if (firstSaved == null) firstSaved = saved
+                    count++
+                }
+            }
+            if (applyLastToClip && firstSaved != null) {
+                applyPresetWithFit(firstSaved!!)
+            }
+            _statusMessage.value = if (count == 1) "Imported 1 CC" else "Imported $count CCs"
+            onImportedAndApplied()
+        }
+    }
+
+    fun writeXmlCcToUri(context: Context, preset: CcPreset, destUri: Uri) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val content = FfxParser.serializeToFfxDescriptor(preset)
+                    val content = XmlCcParser.serializeToXmlCc(preset)
                     context.contentResolver.openOutputStream(destUri)?.use { it.write(content.toByteArray()) }
                 }
-            }.onSuccess { _statusMessage.value = "Saved ${preset.fileName} to local drive." }
+            }.onSuccess { _statusMessage.value = "Saved ${preset.name}.xml to local drive." }
         }
     }
 
@@ -3383,12 +3599,12 @@ class StudioViewModel(
         }
     }
 
-    // --- V3 Presets (Fit-to-Clip Keyframe Stretching, Folders, Multi-Import) ---
+    // --- V3 CCs (Fit-to-Clip Keyframe Stretching, Folders, Multi-Import) ---
     fun setFitPresetToClip(enabled: Boolean) {
         mutate(pushHistory = false) { it.copy(fitPresetToClip = enabled) }
     }
 
-    fun applyPresetWithFit(preset: FfxPreset) {
+    fun applyPresetWithFit(preset: CcPreset) {
         val activeClip = activeClipAtPlayhead()
         val fit = _snapshot.value.fitPresetToClip
         val generatedKfs = PresetKeyframeStretchHelper.buildClipKeyframes(
@@ -3398,19 +3614,29 @@ class StudioViewModel(
         )
         mutate { s ->
             val recents = if (preset.id.isNotBlank()) (listOf(preset.id) + s.presetRecentIds).distinct().take(16) else s.presetRecentIds
-            val updatedClips = if (generatedKfs.isNotEmpty() && !s.isVideoTrackLocked(activeClip.trackIndex)) {
+            val updatedClips = if (!s.isVideoTrackLocked(activeClip.trackIndex)) {
                 s.clips.map { c ->
-                    if (c.id == activeClip.id) c.copy(keyframes = generatedKfs) else c
+                    if (c.id == activeClip.id) {
+                        c.copy(
+                            ccPreset = preset,
+                            ccIntensity = 1.0f,
+                            keyframes = if (generatedKfs.isNotEmpty()) generatedKfs else c.keyframes,
+                        )
+                    } else c
                 }
             } else s.clips
             s.copy(
                 activePreset = preset,
                 filterIntensity = 1.0f,
+                ccEnabled = true,
                 presetRecentIds = recents,
                 clips = updatedClips,
             )
         }
-        _bypassEffects.value = false
+        ProxyEffectPreviewCache.invalidateClip(activeClip.id)
+        if (preset.id.isNotBlank()) {
+            viewModelScope.launch { repository.incrementUsage(preset.id) }
+        }
         _statusMessage.value = if (generatedKfs.isNotEmpty() && fit) {
             "Applied ${preset.name} (keyframes fit to clip)"
         } else {
@@ -3418,44 +3644,23 @@ class StudioViewModel(
         }
     }
 
-    fun setPresetFolder(preset: FfxPreset, folderName: String) {
-        val cleanFolder = folderName.trim().take(48).ifBlank { "General" }
+    fun setPresetFolder(preset: CcPreset, folderName: String) {
+        val cleanFolder = folderName.trim().take(48).ifBlank { "My CCs" }
         val key = preset.id.ifBlank { preset.name }
         mutate(pushHistory = false) { s ->
             s.copy(presetFolderMap = s.presetFolderMap + (key to cleanFolder))
         }
         if (preset.id.isNotBlank()) {
             viewModelScope.launch {
-                repository.updatePreset(preset.copy(folderName = cleanFolder))
+                val updated = preset.copy(folderName = cleanFolder)
+                repository.updatePreset(updated)
+                updateMatchingClipsCc(updated)
             }
         }
     }
 
     fun importPresetsFromUris(context: Context, uris: List<Uri>, onImportedAndApplied: () -> Unit = {}) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            val allParsed = withContext(Dispatchers.IO) {
-                uris.flatMap { uri ->
-                    val name = VideoExportManager.queryDisplayName(context, uri) ?: "imported_preset.ffx"
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                    if (bytes.isEmpty()) emptyList() else FfxParser.parseMultipleFromBytes(name, bytes)
-                }
-            }
-            if (allParsed.isEmpty()) {
-                _statusMessage.value = "Could not read selected preset file(s)."
-                return@launch
-            }
-            var firstSaved: FfxPreset? = null
-            var count = 0
-            for (preset in allParsed) {
-                repository.createPreset(preset).onSuccess { newId ->
-                    val saved = preset.copy(id = newId)
-                    if (firstSaved == null) firstSaved = saved
-                    count++
-                }
-            }
-            firstSaved?.let { applyPresetWithFit(it) }
-            _statusMessage.value = "Imported $count LUNA preset(s)."
+        importXmlCcsFromUris(context, uris, applyLastToClip = true) {
             onImportedAndApplied()
         }
     }
@@ -3581,13 +3786,14 @@ class StudioViewModel(
                 runCatching {
                     val json = Json { prettyPrint = true; encodeDefaults = true }
                     val projectJson = json.encodeToString(state)
-                    val presetDesc = FfxParser.serializeToFfxDescriptor(snap.activePreset)
+                    val presetDesc = XmlCcParser.serializeToXmlCc(snap.activePreset)
                     context.contentResolver.openOutputStream(destUri)?.use { out ->
                         ZipOutputStream(out).use { zos ->
                             zos.putNextEntry(ZipEntry("luna_project.json"))
                             zos.write(projectJson.toByteArray())
                             zos.closeEntry()
-                            zos.putNextEntry(ZipEntry(snap.activePreset.fileName.ifBlank { "active_preset.ffx" }))
+                            val ccFile = snap.activePreset.fileName.ifBlank { "active_cc.xml" }
+                            zos.putNextEntry(ZipEntry(if (ccFile.endsWith(".xml", true) || ccFile.endsWith(".cc", true)) ccFile else "$ccFile.xml"))
                             zos.write(presetDesc.toByteArray())
                             zos.closeEntry()
                         }
