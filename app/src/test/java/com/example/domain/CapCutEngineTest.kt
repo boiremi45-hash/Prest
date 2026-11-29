@@ -612,46 +612,50 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun timesliceCapCutMode_delayGlitchAndStretchLeftPersistCleanly() {
+    fun timesliceCapCutMode_defaultsClampGhostWindowAndPersistCleanly() {
+        val defaults = com.example.data.model.TimesliceSettings(
+            enabled = true,
+            mode = com.example.data.model.TimesliceMode.CAPCUT,
+            capcutTransitionAfterClipId = "c1",
+            capcutAutoSplitPartnerId = "c2",
+        )
+        assertEquals(35f, defaults.clampedCapCutAmount(), 0.001f)
+        assertEquals(60f, defaults.clampedCapCutSpeed(), 0.001f)
+        assertEquals(15f, defaults.clampedCapCutRotateDeg(), 0.001f)
+        assertEquals(0.40f, defaults.clampedCapCutStretchSec(), 0.001f)
+
+        val extreme = defaults.copy(capcutRotateDeg = 180f, capcutAmount = 150f, capcutStretchDurationSec = 1.2f)
+        assertEquals(20f, extreme.clampedCapCutRotateDeg(), 0.001f)
+        assertEquals(100f, extreme.clampedCapCutAmount(), 0.001f)
+        assertEquals(0.50f, extreme.clampedCapCutStretchSec(), 0.001f)
+        assertEquals(-20f, defaults.copy(capcutRotateDeg = -90f).clampedCapCutRotateDeg(), 0.001f)
+
         val clip1 = VideoClipSegment(
             id = "c1",
             timelineStartMs = 0L,
             trimStartMs = 0L,
             trimEndMs = 3_000L,
             sourceDurationMs = 6_000L,
-            timeslice = com.example.data.model.TimesliceSettings(
-                enabled = true,
-                mode = com.example.data.model.TimesliceMode.CAPCUT,
-                capcutAmount = 100f,
-                capcutSpeed = 100f,
-                capcutRotateDeg = 15f,
-                capcutStretchDurationSec = 0.4f,
-                capcutApplyToAllVideos = true,
-                capcutEffectLayerId = "fx-delay",
-                capcutTransitionAfterClipId = "c1",
-            ),
+            timeslice = defaults,
         )
-        val delayFx = com.example.data.model.VideoEffectLayer(
-            id = "fx-delay",
-            type = com.example.data.model.CapCutEffectType.DELAY_GLITCH,
-            intensity = 1f,
-            startMs = 2_350L,
-            endMs = 3_650L,
-            applyToAllVideos = true,
-            speed = 100f,
-            rotateDeg = 15f,
+        val clip2 = VideoClipSegment(
+            id = "c2",
+            timelineStartMs = 3_000L,
+            trimStartMs = 3_000L,
+            trimEndMs = 6_000L,
+            sourceDurationMs = 6_000L,
         )
         val stretchTrans = com.example.data.model.TransitionSpec(
             afterClipId = "c1",
             type = com.example.data.model.TransitionType.STRETCH_LEFT,
-            durationSec = 0.4f,
+            durationSec = 0.40f,
         )
         val state = com.example.data.model.PersistedProjectState(
             projectId = "ts-capcut",
             title = "LUNA Cut Ghost Edit",
             snapshot = com.example.data.model.TimelineSnapshot(
-                clips = listOf(clip1),
-                effectLayers = listOf(delayFx),
+                clips = listOf(clip1, clip2),
+                effectLayers = emptyList(), // Zero FX1 track
                 transitions = listOf(stretchTrans),
             ),
         )
@@ -662,15 +666,23 @@ class CapCutEngineTest {
         val dClip = decoded.snapshot.clips.first()
         assertTrue(dClip.timeslice.isCapCutModeActive())
         assertTrue(!dClip.timeslice.isNodeModeActive())
-        assertEquals(100f, dClip.timeslice.capcutAmount, 0.01f)
-        assertEquals(100f, dClip.timeslice.capcutSpeed, 0.01f)
-        assertEquals(15f, dClip.timeslice.capcutRotateDeg, 0.01f)
-        assertEquals(0.4f, dClip.timeslice.capcutStretchDurationSec, 0.001f)
-        assertTrue(dClip.timeslice.capcutApplyToAllVideos)
-        assertEquals(com.example.data.model.CapCutEffectType.DELAY_GLITCH, decoded.snapshot.effectLayers.first().type)
-        assertTrue(decoded.snapshot.effectLayers.first().applyToAllVideos)
+        assertEquals(null, dClip.timeslice.capcutEffectLayerId)
+        assertEquals("c2", dClip.timeslice.capcutAutoSplitPartnerId)
+        assertTrue(decoded.snapshot.effectLayers.isEmpty())
         assertEquals(com.example.data.model.TransitionType.STRETCH_LEFT, decoded.snapshot.transitions.first().type)
-        assertEquals(0.4f, decoded.snapshot.transitions.first().durationSec, 0.001f)
+        assertEquals(0.40f, decoded.snapshot.transitions.first().durationSec, 0.001f)
+
+        val ghostWindows = com.example.domain.video.VideoEffectsEngine.buildCapCutGhostWindows(
+            allClips = decoded.snapshot.clips,
+            trackIndex = 0,
+            forPreview = true,
+        )
+        assertEquals(1, ghostWindows.size)
+        assertEquals(3_000L, ghostWindows[0].cutMs)
+        assertEquals(400L, ghostWindows[0].halfWindowMs) // 0.8s total window: [cut-400, cut+400]
+        assertEquals(35f, ghostWindows[0].amount, 0.001f)
+        assertEquals(60f, ghostWindows[0].speed, 0.001f)
+        assertEquals(15f, ghostWindows[0].rotateDeg, 0.001f)
     }
 
     @Test
@@ -994,6 +1006,15 @@ class CapCutEngineTest {
         assertTrue(decoded.snapshot.magneticSnapping)
         assertTrue(decoded.snapshot.fitPresetToClip)
         assertEquals(com.example.data.model.EditorLayoutMode.LUNA_CUT, decoded.snapshot.editorLayoutMode)
+        assertEquals(com.example.data.model.PreviewQuality.AUTO, decoded.previewQuality)
+    }
+
+    @Test
+    fun previewQuality_proxySpecsAndAutoFrameDropFallback() {
+        assertEquals(540 to 30, com.example.data.model.PreviewQuality.AUTO.effectiveProxySpec(autoDroppedToLow = false))
+        assertEquals(360 to 24, com.example.data.model.PreviewQuality.AUTO.effectiveProxySpec(autoDroppedToLow = true))
+        assertEquals(360 to 24, com.example.data.model.PreviewQuality.LOW.effectiveProxySpec(autoDroppedToLow = false))
+        assertEquals(720 to 30, com.example.data.model.PreviewQuality.HIGH.effectiveProxySpec(autoDroppedToLow = true))
     }
 }
 

@@ -54,6 +54,7 @@ import com.example.ui.theme.lunaFontResIdFor
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 @UnstableApi

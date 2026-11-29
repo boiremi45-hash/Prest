@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,11 +61,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -99,6 +103,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -119,6 +124,7 @@ import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.MaskSettings
 import com.example.data.model.MotionBlurSettings
 import com.example.data.model.OverlayTrackItem
+import com.example.data.model.PreviewQuality
 import com.example.data.model.RigBone
 import com.example.data.model.SmoothReverseConfig
 import com.example.data.model.SpeedMode
@@ -154,11 +160,11 @@ import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.lunaFontFamilyFor
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private sealed interface PreviewHitTarget {
     data class Text(val id: String) : PreviewHitTarget
@@ -351,6 +357,13 @@ fun StudioScreen(
     onPreRenderPreview: () -> Unit = {},
     onShareProjectZip: () -> Unit = {},
     onUpdateSelectedClipProProps: (Boolean, (VideoClipSegment) -> VideoClipSegment) -> Unit = { _, _ -> },
+    previewQuality: PreviewQuality = PreviewQuality.AUTO,
+    autoDroppedTo360p: Boolean = false,
+    cachedProxyUris: Map<String, String> = emptyMap(),
+    isProxyCaching: Boolean = false,
+    onChangePreviewQuality: (PreviewQuality) -> Unit = {},
+    onReportPreviewFrameDrop: () -> Unit = {},
+    onScheduleProxyCacheRefresh: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -455,13 +468,35 @@ fun StudioScreen(
     var showLayoutSwitcher by remember { mutableStateOf(false) }
     var showThreeDotMenu by remember { mutableStateOf(false) }
     var showCompositionSettings by remember { mutableStateOf(false) }
+    var showPreviewQualityMenu by remember { mutableStateOf(false) }
     var selectedNodeKey by remember { mutableStateOf("video") }
     var isPlaying by remember { mutableStateOf(false) }
+    var capcutLoopWindowMs by remember { mutableStateOf<LongRange?>(null) }
+    var seekSettlingUntilNs by remember { mutableLongStateOf(0L) }
+
+    val (proxyHeight, proxyFps) = remember(previewQuality, autoDroppedTo360p) {
+        previewQuality.effectiveProxySpec(autoDroppedTo360p)
+    }
+
+    LaunchedEffect(activeSheet, activeClip.id, activeClip.timeslice.enabled, activeClip.timeslice.mode) {
+        if (activeSheet != ActiveEditorSheet.TIMESLICE || !activeClip.timeslice.isCapCutModeActive()) {
+            capcutLoopWindowMs = null
+        }
+    }
+
+    LaunchedEffect(snapshot, selectedVideo?.uri, bypassEffects, proxyHeight, proxyFps) {
+        if (hasAnyVideoMedia) {
+            onScheduleProxyCacheRefresh()
+        }
+    }
 
     val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val latestV1Spans by rememberUpdatedState(v1Spans)
     val latestTotalDurationMs by rememberUpdatedState(totalDurationMs)
     val latestOnUpdatePlayhead by rememberUpdatedState(onUpdatePlayhead)
+    val latestCapcutLoopWindowMs by rememberUpdatedState(capcutLoopWindowMs)
+    val latestOnReportFrameDrop by rememberUpdatedState(onReportPreviewFrameDrop)
+    val latestPreviewQuality by rememberUpdatedState(previewQuality)
 
     val hasAnySelection = selectedClipId != null ||
         selectedOverlayId != null ||
@@ -521,7 +556,11 @@ fun StudioScreen(
     val transitionWindows = remember(v1Spans, previewTransitions) {
         VideoEffectsEngine.buildTransitionWindows(v1Spans, previewTransitions)
     }
-    LaunchedEffect(snapshot, previewClip, currentTimelineOffsetMs, bypassEffects, previewEffectLayers, transitionWindows) {
+    val capcutGhostWindows = remember(snapshot.clips, bypassEffects) {
+        if (bypassEffects) emptyList()
+        else VideoEffectsEngine.buildCapCutGhostWindows(snapshot.clips, trackIndex = 0, forPreview = true)
+    }
+    LaunchedEffect(snapshot, previewClip, currentTimelineOffsetMs, bypassEffects, previewEffectLayers, transitionWindows, capcutGhostWindows) {
         shaderParamsRef.value = VideoEffectsEngine.makeShaderParams(
             clip = previewClip,
             adjust = previewClip.adjust,
@@ -529,6 +568,7 @@ fun StudioScreen(
             filterIntensity = snapshot.filterIntensity,
             effectLayers = previewEffectLayers,
             transitionWindows = transitionWindows,
+            capcutGhostWindows = capcutGhostWindows,
             bypass = bypassEffects,
             timelineOffsetMs = currentTimelineOffsetMs,
         )
@@ -549,34 +589,102 @@ fun StudioScreen(
     }
 
     DisposableEffect(exoPlayer, audioPlayerA1, audioPlayerA2) {
+        var windowDropStartMs = android.os.SystemClock.elapsedRealtime()
+        var windowDrops = 0
+        val dropListener = object : AnalyticsListener {
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long,
+            ) {
+                if (!exoPlayer.isPlaying || latestPreviewQuality != PreviewQuality.AUTO) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - windowDropStartMs > 2_000L) {
+                    windowDropStartMs = now
+                    windowDrops = 0
+                }
+                windowDrops += droppedFrames
+                if (windowDrops >= 8) {
+                    windowDrops = 0
+                    latestOnReportFrameDrop()
+                }
+            }
+        }
+        exoPlayer.addAnalyticsListener(dropListener)
         onDispose {
+            exoPlayer.removeAnalyticsListener(dropListener)
             exoPlayer.release()
             audioPlayerA1.release()
             audioPlayerA2.release()
         }
     }
 
-    // Bind V1 media items in timeline order (using effective/reversed media + exact trims), restoring exact playhead frame
-    LaunchedEffect(selectedVideo?.uri, v1Spans) {
+    LaunchedEffect(exoPlayer, proxyHeight) {
+        (exoPlayer.trackSelector as? DefaultTrackSelector)?.let { ts ->
+            val maxW = if (proxyHeight <= 360) 640 else if (proxyHeight <= 540) 960 else 1280
+            ts.setParameters(
+                ts.buildUponParameters()
+                    .setMaxVideoSize(maxW, proxyHeight.coerceAtLeast(360))
+                    .build()
+            )
+        }
+    }
+
+    fun seekV1ToTimelineMs(ms: Long) {
+        if (selectedVideo == null && !hasAnyVideoMedia) return
+        val spanIdx = findPreviewSpanIndex(latestV1Spans, ms)
+        if (spanIdx in latestV1Spans.indices) {
+            val sp = latestV1Spans[spanIdx]
+            val spanDur = (sp.endMs - sp.startMs).coerceAtLeast(1L)
+            val maxLocalTimeline = (spanDur - 25L).coerceAtLeast(0L)
+            val localTimeline = (ms - sp.startMs).coerceIn(0L, maxLocalTimeline)
+            val localMedia = timelineToSourceMediaMs(sp.clip, localTimeline, spanDur)
+            seekSettlingUntilNs = System.nanoTime() + 220_000_000L
+            exoPlayer.seekTo(spanIdx, localMedia)
+        }
+    }
+
+    // Media-only structural key: slider drags NEVER reload ExoPlayer media items!
+    val v1MediaKey = remember(selectedVideo?.uri, v1Spans, cachedProxyUris, bypassEffects) {
+        val primaryStr = selectedVideo?.uri?.toString().orEmpty()
+        v1Spans.map { sp ->
+            val c = sp.clip
+            val cached = if (!bypassEffects) cachedProxyUris[c.id] else null
+            val uriStr = cached ?: c.effectiveUriString() ?: primaryStr
+            val s = if (cached != null) 0L else c.effectiveTrimStartMs().coerceAtLeast(0L)
+            val e = if (cached != null) c.baseDurationMs() else c.effectiveTrimEndMs().coerceAtLeast(s + 250L)
+            "${c.id}|$uriStr|$s|$e|${c.isFrozen}"
+        }
+    }
+
+    // Bind V1 media items in timeline order (preferring cached 540p/30fps proxy MP4s when ready)
+    LaunchedEffect(v1MediaKey) {
         val primaryUri = selectedVideo?.uri ?: return@LaunchedEffect
         val items = v1Spans.map { sp ->
             val clip = sp.clip
-            val u = clip.effectiveUriString()?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } ?: primaryUri
-            val effStart = clip.effectiveTrimStartMs().coerceAtLeast(0L)
-            val effEnd = clip.effectiveTrimEndMs().coerceAtLeast(effStart + 250L)
-            val effSrcDur = clip.effectiveSourceDurationMs().coerceAtLeast(effEnd)
-            val mb = MediaItem.Builder().setUri(u)
-            if (effStart > 30L || effEnd < effSrcDur - 30L) {
-                mb.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(effStart)
-                        .setEndPositionMs(effEnd)
-                        .build()
-                )
+            val cachedStr = if (!bypassEffects) cachedProxyUris[clip.id] else null
+            if (cachedStr != null) {
+                val cu = runCatching { android.net.Uri.parse(cachedStr) }.getOrNull() ?: primaryUri
+                MediaItem.Builder().setUri(cu).build()
+            } else {
+                val u = clip.effectiveUriString()?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() } ?: primaryUri
+                val effStart = clip.effectiveTrimStartMs().coerceAtLeast(0L)
+                val effEnd = clip.effectiveTrimEndMs().coerceAtLeast(effStart + 250L)
+                val effSrcDur = clip.effectiveSourceDurationMs().coerceAtLeast(effEnd)
+                val mb = MediaItem.Builder().setUri(u)
+                if (effStart > 30L || effEnd < effSrcDur - 30L) {
+                    mb.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(effStart)
+                            .setEndPositionMs(effEnd)
+                            .build()
+                    )
+                }
+                mb.build()
             }
-            mb.build()
         }
         val wasPlaying = isPlaying
+        seekSettlingUntilNs = System.nanoTime() + 260_000_000L
         exoPlayer.setMediaItems(items, false)
         exoPlayer.prepare()
         val curIdx = findPreviewSpanIndex(v1Spans, latestPlayheadMs)
@@ -591,12 +699,17 @@ fun StudioScreen(
         exoPlayer.playWhenReady = wasPlaying && findActiveSpanIndex(v1Spans, latestPlayheadMs) >= 0
     }
 
+    val isPreviewClipBakedProxy = !bypassEffects && cachedProxyUris.containsKey(previewClip.id)
     val activeChainSignature = remember(previewEffectLayers) {
         previewEffectLayers.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" }
     }
-    // Attach GPU Effects pipeline once per structural chain/LUT/stabilize configuration
+    // Attach GPU Effects pipeline once per structural chain/LUT/proxy configuration
     LaunchedEffect(
         selectedVideo?.uri,
+        previewClip.id,
+        isPreviewClipBakedProxy,
+        proxyHeight,
+        proxyFps,
         bypassEffects,
         activeChainSignature,
         previewCatalogEffect?.shaderKey,
@@ -627,20 +740,14 @@ fun StudioScreen(
             filterPreset = snapshot.activePreset,
             filterIntensity = snapshot.filterIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
-            bypass = bypassEffects,
+            bypass = bypassEffects || isPreviewClipBakedProxy,
             bones = snapshot.bones,
+            targetHeight = proxyHeight,
+            targetFps = proxyFps,
         )
         exoPlayer.setVideoEffects(fx)
         if (!isPlaying) {
-            val targetIdx = findPreviewSpanIndex(v1Spans, playheadMs)
-            if (targetIdx in v1Spans.indices) {
-                val sp = v1Spans[targetIdx]
-                val spanDur = (sp.endMs - sp.startMs).coerceAtLeast(1L)
-                val maxLocalTimeline = (spanDur - 25L).coerceAtLeast(0L)
-                val localTimeline = (playheadMs - sp.startMs).coerceIn(0L, maxLocalTimeline)
-                val localMedia = timelineToSourceMediaMs(sp.clip, localTimeline, spanDur)
-                exoPlayer.seekTo(targetIdx, localMedia)
-            }
+            seekV1ToTimelineMs(playheadMs)
         }
     }
 
@@ -722,25 +829,32 @@ fun StudioScreen(
         isPlaying = isPlaying,
     )
 
-    // Master playback timeline loop handling V1 spans, gaps / upper-track extensions, and pausing cleanly at totalDurationMs
-    LaunchedEffect(isPlaying, hasAnyVideoMedia) {
+    // Single-Source-of-Truth monotonic playhead clock (zero 00:00->00:01->00:00 bounce, buffering hold, 0.8s loop window & frame-drop monitor)
+    LaunchedEffect(isPlaying, hasAnyVideoMedia, capcutLoopWindowMs) {
         if (!isPlaying || !hasAnyVideoMedia) {
             exoPlayer.pause()
             return@LaunchedEffect
         }
         val initialTotal = latestTotalDurationMs.coerceAtLeast(1_000L)
-        if (latestPlayheadMs >= initialTotal - 40L) {
-            latestOnUpdatePlayhead(0L)
-            val startIdx = findActiveSpanIndex(latestV1Spans, 0L)
-            if (startIdx >= 0) {
-                val sp0 = latestV1Spans[startIdx]
-                exoPlayer.seekTo(
-                    startIdx,
-                    timelineToSourceMediaMs(sp0.clip, (0L - sp0.startMs).coerceAtLeast(0L), sp0.endMs - sp0.startMs),
-                )
-            }
+        val initialLoop = capcutLoopWindowMs
+        var clockMs = if (initialLoop != null) {
+            latestPlayheadMs.coerceIn(initialLoop.first, initialLoop.last)
+        } else {
+            latestPlayheadMs.coerceIn(0L, initialTotal)
         }
-        var lastSpanIdx = findActiveSpanIndex(latestV1Spans, latestPlayheadMs)
+        if (initialLoop == null && clockMs >= initialTotal - 40L) {
+            clockMs = 0L
+            latestOnUpdatePlayhead(0L)
+            seekV1ToTimelineMs(0L)
+        } else if (initialLoop != null && clockMs >= initialLoop.last - 20L) {
+            clockMs = initialLoop.first
+            latestOnUpdatePlayhead(clockMs)
+            seekV1ToTimelineMs(clockMs)
+        }
+        var lastSpanIdx = findActiveSpanIndex(latestV1Spans, clockMs)
+        var prevFrameNanos = 0L
+        var stallAccumMs = 0L
+        var stallCount = 0
 
         fun stopAtTotalDuration(durTotal: Long, spList: List<ClipTimelineSpan>) {
             exoPlayer.pause()
@@ -752,35 +866,58 @@ fun StudioScreen(
                 val endSp = spList[endIdx]
                 val spanDur = (endSp.endMs - endSp.startMs).coerceAtLeast(1L)
                 val lastFrameTimelineMs = (spanDur - 25L).coerceAtLeast(0L)
+                seekSettlingUntilNs = System.nanoTime() + 200_000_000L
                 exoPlayer.seekTo(endIdx, timelineToSourceMediaMs(endSp.clip, lastFrameTimelineMs, spanDur))
             }
             isPlaying = false
         }
 
         while (isPlaying) {
+            val frameNanos = withFrameNanos { it }
+            val dtMs = if (prevFrameNanos == 0L) 16L else ((frameNanos - prevFrameNanos) / 1_000_000L).coerceIn(1L, 120L)
+            prevFrameNanos = frameNanos
+
             val spList = latestV1Spans
             val durTotal = latestTotalDurationMs.coerceAtLeast(1_000L)
-            val curPos = latestPlayheadMs
-            val activeIdx = findActiveSpanIndex(spList, curPos)
+            val loopWin = latestCapcutLoopWindowMs
 
+            // Auto-drop to 360p if sustained frame pacing stalls (>90ms frames >= 6 times in 2s)
+            if (latestPreviewQuality == PreviewQuality.AUTO && exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                stallAccumMs += dtMs
+                if (dtMs > 90L) {
+                    stallCount++
+                    if (stallCount >= 6) {
+                        stallCount = 0
+                        stallAccumMs = 0L
+                        latestOnReportFrameDrop()
+                    }
+                } else if (stallAccumMs > 2_200L) {
+                    stallAccumMs = 0L
+                    stallCount = 0
+                }
+            }
+
+            val activeIdx = findActiveSpanIndex(spList, clockMs)
             if (activeIdx >= 0) {
                 val activeSp = spList[activeIdx]
                 val activeSpanDur = (activeSp.endMs - activeSp.startMs).coerceAtLeast(1L)
                 if (exoPlayer.currentMediaItemIndex != activeIdx) {
                     val isSmoothGaplessBoundary = activeIdx > 0 &&
                         exoPlayer.currentMediaItemIndex == activeIdx - 1 &&
-                        abs(activeSp.startMs - spList[activeIdx - 1].endMs) <= 40L &&
-                        (curPos - activeSp.startMs) < 120L &&
+                        abs(activeSp.startMs - spList[activeIdx - 1].endMs) <= 50L &&
+                        (clockMs - activeSp.startMs) < 150L &&
                         exoPlayer.isPlaying
                     if (!isSmoothGaplessBoundary) {
                         val maxLocalTimeline = (activeSpanDur - 25L).coerceAtLeast(0L)
-                        val localTimeline = (curPos - activeSp.startMs).coerceIn(0L, maxLocalTimeline)
+                        val localTimeline = (clockMs - activeSp.startMs).coerceIn(0L, maxLocalTimeline)
+                        seekSettlingUntilNs = frameNanos + 200_000_000L
                         exoPlayer.seekTo(activeIdx, timelineToSourceMediaMs(activeSp.clip, localTimeline, activeSpanDur))
                     }
                 }
                 if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) {
                     exoPlayer.play()
                 }
+
                 val exoIdx = exoPlayer.currentMediaItemIndex.coerceIn(0, spList.lastIndex)
                 val exoSp = spList[exoIdx]
                 val exoSpanDur = (exoSp.endMs - exoSp.startMs).coerceAtLeast(1L)
@@ -790,55 +927,69 @@ fun StudioScreen(
                     val pitch = if (exoSp.clip.speed.changeAudioPitch) instSpd.coerceIn(0.4f, 2.5f) else 1f
                     exoPlayer.playbackParameters = PlaybackParameters(instSpd, pitch)
                 }
-                if (lastSpanIdx in spList.indices && exoIdx > lastSpanIdx &&
+
+                if (exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                    // Hold playhead steady while buffering instead of bouncing backward
+                    continue
+                }
+
+                val isSettling = frameNanos < seekSettlingUntilNs
+                if (!isSettling &&
+                    lastSpanIdx in spList.indices && exoIdx > lastSpanIdx &&
                     spList[exoIdx].startMs > spList[lastSpanIdx].endMs + 40L &&
-                    curPos < spList[exoIdx].startMs - 40L
+                    clockMs < spList[exoIdx].startMs - 40L
                 ) {
                     exoPlayer.pause()
-                    val nextCur = (spList[lastSpanIdx].endMs + 40L).coerceAtMost(durTotal)
-                    if (nextCur >= durTotal) {
-                        stopAtTotalDuration(durTotal, spList)
-                        break
-                    } else {
-                        latestOnUpdatePlayhead(nextCur)
-                        lastSpanIdx = -1
-                    }
+                    clockMs = (spList[lastSpanIdx].endMs + dtMs).coerceAtMost(durTotal)
+                    lastSpanIdx = -1
                 } else {
                     val timelineOffsetInSpan = sourceMediaToTimelineMs(exoSp.clip, exoPlayer.currentPosition, exoSpanDur)
-                    val nextTimelinePos = (exoSp.startMs + timelineOffsetInSpan).coerceIn(0L, durTotal)
-                    if (exoPlayer.playbackState == Player.STATE_ENDED ||
-                        curPos >= durTotal - 20L ||
-                        nextTimelinePos >= durTotal - 20L
-                    ) {
-                        stopAtTotalDuration(durTotal, spList)
-                        break
+                    val exoTimelinePos = (exoSp.startMs + timelineOffsetInSpan).coerceIn(0L, durTotal)
+                    val bogusZeroSnap = clockMs > exoSp.startMs + 220L && exoTimelinePos <= exoSp.startMs + 35L
+                    clockMs = if (isSettling || bogusZeroSnap || !exoPlayer.isPlaying) {
+                        (clockMs + dtMs).coerceIn(0L, durTotal)
+                    } else if (abs(exoTimelinePos - clockMs) <= 280L) {
+                        maxOf(clockMs, exoTimelinePos).coerceIn(0L, durTotal)
                     } else {
-                        latestOnUpdatePlayhead(nextTimelinePos)
-                        lastSpanIdx = exoIdx
+                        // Exo drifted significantly behind monotonic clock: gently realign clock forward
+                        (clockMs + dtMs).coerceIn(0L, durTotal)
                     }
+                    lastSpanIdx = exoIdx
                 }
             } else {
                 if (exoPlayer.isPlaying) exoPlayer.pause()
-                val nextCur = curPos + 24L
-                if (nextCur >= durTotal) {
-                    stopAtTotalDuration(durTotal, spList)
-                    break
-                } else {
-                    latestOnUpdatePlayhead(nextCur)
-                    val enteringIdx = findActiveSpanIndex(spList, nextCur)
-                    if (enteringIdx >= 0) {
-                        lastSpanIdx = enteringIdx
-                        val entSp = spList[enteringIdx]
-                        val entSpanDur = (entSp.endMs - entSp.startMs).coerceAtLeast(1L)
-                        exoPlayer.seekTo(
-                            enteringIdx,
-                            timelineToSourceMediaMs(entSp.clip, (nextCur - entSp.startMs).coerceAtLeast(0L), entSpanDur),
-                        )
-                        exoPlayer.play()
-                    }
+                clockMs = (clockMs + dtMs).coerceIn(0L, durTotal)
+                val enteringIdx = findActiveSpanIndex(spList, clockMs)
+                if (enteringIdx >= 0) {
+                    lastSpanIdx = enteringIdx
+                    val entSp = spList[enteringIdx]
+                    val entSpanDur = (entSp.endMs - entSp.startMs).coerceAtLeast(1L)
+                    seekSettlingUntilNs = frameNanos + 200_000_000L
+                    exoPlayer.seekTo(
+                        enteringIdx,
+                        timelineToSourceMediaMs(entSp.clip, (clockMs - entSp.startMs).coerceAtLeast(0L), entSpanDur),
+                    )
+                    exoPlayer.play()
                 }
             }
-            delay(24L)
+
+            if (loopWin != null && clockMs >= loopWin.last) {
+                clockMs = loopWin.first
+                latestOnUpdatePlayhead(clockMs)
+                seekV1ToTimelineMs(clockMs)
+                lastSpanIdx = findActiveSpanIndex(spList, clockMs)
+                continue
+            }
+
+            val reachedEnd = (exoPlayer.playbackState == Player.STATE_ENDED && clockMs >= durTotal - 100L) ||
+                clockMs >= durTotal - 16L
+            if (reachedEnd && loopWin == null) {
+                stopAtTotalDuration(durTotal, spList)
+                break
+            }
+            if (clockMs != latestPlayheadMs) {
+                latestOnUpdatePlayhead(clockMs)
+            }
         }
     }
 
@@ -996,6 +1147,7 @@ fun StudioScreen(
                         1f - (previewLocalMs / 55f)
                     } else 0f
                     val previewTimesliceActive = !bypassEffects &&
+                        !isPreviewClipBakedProxy &&
                         previewClip.timeslice.isNodeModeActive() &&
                         previewClip.timeslice.previewEnabled
                     val timeslicePool = remember { TimeslicePreviewFramePool() }
@@ -1140,6 +1292,9 @@ fun StudioScreen(
                                 snapshot = snapshot,
                                 canvasFitMode = canvasFitMode,
                                 projectFps = projectFps,
+                                proxyHeight = proxyHeight,
+                                proxyFps = proxyFps,
+                                cachedProxyUris = cachedProxyUris,
                                 bypassEffects = bypassEffects,
                                 playheadMs = playheadMs,
                                 isPlaying = isPlaying,
@@ -1477,6 +1632,72 @@ fun StudioScreen(
                 }
             }
 
+            // Top-left Preview Quality: Auto / Low / High pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+            ) {
+                Surface(
+                    color = ObsidianSurface.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .border(1.dp, OutlineSubtle, RoundedCornerShape(8.dp))
+                        .clickable { showPreviewQualityMenu = true }
+                        .testTag("preview_quality_badge"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        val badgeLabel = when {
+                            previewQuality == PreviewQuality.AUTO && autoDroppedTo360p -> "Preview: Auto (360p)"
+                            previewQuality == PreviewQuality.AUTO -> "Preview: Auto"
+                            else -> "Preview: ${previewQuality.label}"
+                        }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (autoDroppedTo360p) LunaMint else Color.White,
+                        )
+                        if (isProxyCaching) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(CyberCyan),
+                            )
+                        }
+                    }
+                }
+                DropdownMenu(
+                    expanded = showPreviewQualityMenu,
+                    onDismissRequest = { showPreviewQualityMenu = false },
+                    modifier = Modifier.background(ObsidianSurfaceHigh),
+                ) {
+                    PreviewQuality.entries.forEach { q ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = when (q) {
+                                        PreviewQuality.AUTO -> "Auto (540p / 30fps)"
+                                        PreviewQuality.LOW -> "Low (360p / 24fps)"
+                                        PreviewQuality.HIGH -> "High (720p / 30fps)"
+                                    },
+                                    color = if (q == previewQuality) CyberCyan else Color.White,
+                                )
+                            },
+                            onClick = {
+                                showPreviewQualityMenu = false
+                                onChangePreviewQuality(q)
+                            },
+                            modifier = Modifier.testTag("preview_quality_option_${q.name.lowercase()}"),
+                        )
+                    }
+                }
+            }
+
             // Top-right [ON / ORIGINAL] Compare badge
             Surface(
                 color = if (bypassEffects) ObsidianSurfaceHigh else ObsidianSurface.copy(alpha = 0.8f),
@@ -1517,13 +1738,17 @@ fun StudioScreen(
                     if (!hasAnyVideoMedia) {
                         onPickVideo()
                     } else {
-                        if (!isPlaying && playheadMs >= totalDurationMs - 40L) {
-                            onUpdatePlayhead(0L)
-                            if (v1Spans.isNotEmpty()) {
-                                exoPlayer.seekTo(0, 0L)
+                        if (isPlaying) {
+                            capcutLoopWindowMs = null
+                            isPlaying = false
+                        } else {
+                            capcutLoopWindowMs = null
+                            if (playheadMs >= totalDurationMs - 40L) {
+                                onUpdatePlayhead(0L)
+                                seekV1ToTimelineMs(0L)
                             }
+                            isPlaying = true
                         }
-                        isPlaying = !isPlaying
                     }
                 },
                 modifier = Modifier.size(36.dp).testTag("play_pause_button"),
@@ -1641,20 +1866,18 @@ fun StudioScreen(
             selectedVolumeKeyframeId = selectedVolumeKeyframeId,
             onUpdatePlayhead = { ms ->
                 onUpdatePlayhead(ms)
-                if (selectedVideo != null) {
-                    val spanIdx = findPreviewSpanIndex(v1Spans, ms)
-                    if (spanIdx in v1Spans.indices) {
-                        val sp = v1Spans[spanIdx]
-                        val spanDur = (sp.endMs - sp.startMs).coerceAtLeast(1L)
-                        val maxLocalTimeline = (spanDur - 25L).coerceAtLeast(0L)
-                        val localTimeline = (ms - sp.startMs).coerceIn(0L, maxLocalTimeline)
-                        val localMedia = timelineToSourceMediaMs(sp.clip, localTimeline, spanDur)
-                        exoPlayer.seekTo(spanIdx, localMedia)
-                    }
-                }
+                seekV1ToTimelineMs(ms)
             },
             onUpdateZoom = onUpdateZoom,
-            onScrubStart = { isPlaying = false },
+            onScrubStart = {
+                isPlaying = false
+                capcutLoopWindowMs = null
+                exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            },
+            onScrubEnd = {
+                exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                seekV1ToTimelineMs(latestPlayheadMs)
+            },
             onCommitHistory = onCommitHistory,
             onSelectClip = onSelectClip,
             onSelectClipKeyframe = onSelectClipKeyframe,
@@ -1827,6 +2050,27 @@ fun StudioScreen(
             onSetPresetFolder = onSetPresetFolder,
             onImportMultiplePresets = onImportMultiplePresets,
             onUpdateSelectedClipProProps = onUpdateSelectedClipProProps,
+            isCapCutLooping = isPlaying && capcutLoopWindowMs != null,
+            onToggleCapCutLoopPreview = {
+                if (isPlaying && capcutLoopWindowMs != null) {
+                    isPlaying = false
+                    capcutLoopWindowMs = null
+                } else {
+                    val tsSpan = spans.firstOrNull { it.clip.id == activeClip.id && it.clip.timeslice.isCapCutModeActive() }
+                        ?: spans.firstOrNull { it.clip.timeslice.isCapCutModeActive() }
+                    if (tsSpan != null) {
+                        val cutMs = tsSpan.endMs
+                        val halfMs = (tsSpan.clip.timeslice.clampedCapCutStretchSec() * 1000f).roundToLong().coerceIn(300L, 500L)
+                        val durMax = totalDurationMs.coerceAtLeast(1_000L)
+                        val loopStart = (cutMs - halfMs).coerceIn(0L, (durMax - 250L).coerceAtLeast(0L))
+                        val loopEnd = (cutMs + halfMs).coerceIn(loopStart + 200L, durMax)
+                        onUpdatePlayhead(loopStart)
+                        seekV1ToTimelineMs(loopStart)
+                        capcutLoopWindowMs = loopStart..loopEnd
+                        isPlaying = true
+                    }
+                }
+            },
         )
         } // end left Column inside Workspace Row
 
@@ -1888,6 +2132,8 @@ fun StudioScreen(
         onShareProjectZip = onShareProjectZip,
         onResetExportState = onResetExportState,
         onPreRenderPreview = onPreRenderPreview,
+        previewQuality = previewQuality,
+        onChangePreviewQuality = onChangePreviewQuality,
         onFlipSelectedHorizontal = onFlipSelectedHorizontal,
         onFlipSelectedVertical = onFlipSelectedVertical,
         onApplyCanvasFitToSelected = onApplyCanvasFitToSelected,
@@ -2031,6 +2277,8 @@ private fun StudioBottomPanelHost(
     onSetPresetFolder: (FfxPreset, String) -> Unit,
     onImportMultiplePresets: () -> Unit,
     onUpdateSelectedClipProProps: (Boolean, (VideoClipSegment) -> VideoClipSegment) -> Unit,
+    isCapCutLooping: Boolean = false,
+    onToggleCapCutLoopPreview: () -> Unit = {},
 ) {
     when (activeSheet) {
         ActiveEditorSheet.NONE -> {
@@ -2577,6 +2825,8 @@ private fun StudioBottomPanelHost(
             onApplyNodeMode = onApplyNodeTimeslice,
             onUpdateTimeslice = onUpdateTimeslice,
             onTogglePreview = onToggleTimeslicePreview,
+            isCapCutLooping = isCapCutLooping,
+            onToggleCapCutLoopPreview = onToggleCapCutLoopPreview,
             onRemoveTimeslice = onRemoveTimeslice,
             onSaveAsPreset = onSaveTimeslicePreset,
             onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
@@ -2617,6 +2867,8 @@ private fun StudioModalHost(
     onShareProjectZip: () -> Unit,
     onResetExportState: () -> Unit,
     onPreRenderPreview: () -> Unit,
+    previewQuality: PreviewQuality = PreviewQuality.AUTO,
+    onChangePreviewQuality: (PreviewQuality) -> Unit = {},
     onFlipSelectedHorizontal: () -> Unit,
     onFlipSelectedVertical: () -> Unit,
     onApplyCanvasFitToSelected: (CanvasFitMode) -> Unit,
@@ -2642,6 +2894,8 @@ private fun StudioModalHost(
         StudioThreeDotMenuSheet(
             magneticSnapping = snapshot.magneticSnapping,
             hasClippingMask = activeClip.clippingMaskClipId != null,
+            previewQuality = previewQuality,
+            onChangePreviewQuality = onChangePreviewQuality,
             onOpenCompositionSettings = onOpenCompositionSettings,
             onShareProjectZip = onShareProjectZip,
             onOpenExport = {
@@ -2759,6 +3013,9 @@ private fun UpperVideoTrackPreviewLayer(
     snapshot: TimelineSnapshot,
     canvasFitMode: CanvasFitMode,
     projectFps: Int,
+    proxyHeight: Int,
+    proxyFps: Int,
+    cachedProxyUris: Map<String, String>,
     bypassEffects: Boolean,
     playheadMs: Long,
     isPlaying: Boolean,
@@ -2813,7 +3070,11 @@ private fun UpperVideoTrackPreviewLayer(
     val transitionWindows = remember(trackSpans, upperVisibleTransitions) {
         VideoEffectsEngine.buildTransitionWindows(trackSpans, upperVisibleTransitions)
     }
-    LaunchedEffect(snapshot, fallbackClip, bypassEffects, upperSharedEffects, transitionWindows, currentUpperOffsetMs) {
+    val upperGhostWindows = remember(snapshot.clips, trackIndex, bypassEffects) {
+        if (bypassEffects) emptyList()
+        else VideoEffectsEngine.buildCapCutGhostWindows(snapshot.clips, trackIndex = trackIndex, forPreview = true)
+    }
+    LaunchedEffect(snapshot, fallbackClip, bypassEffects, upperSharedEffects, transitionWindows, upperGhostWindows, currentUpperOffsetMs) {
         shaderParamsRef.value = VideoEffectsEngine.makeShaderParams(
             clip = fallbackClip,
             adjust = fallbackClip.adjust,
@@ -2821,6 +3082,7 @@ private fun UpperVideoTrackPreviewLayer(
             filterIntensity = snapshot.filterIntensity,
             effectLayers = upperSharedEffects,
             transitionWindows = transitionWindows,
+            capcutGhostWindows = upperGhostWindows,
             bypass = bypassEffects,
             timelineOffsetMs = currentUpperOffsetMs,
         )
@@ -2833,23 +3095,51 @@ private fun UpperVideoTrackPreviewLayer(
         onDispose { upperPlayer.release() }
     }
 
-    LaunchedEffect(trackSpans) {
+    LaunchedEffect(upperPlayer, proxyHeight) {
+        (upperPlayer.trackSelector as? DefaultTrackSelector)?.let { ts ->
+            val maxW = if (proxyHeight <= 360) 640 else if (proxyHeight <= 540) 960 else 1280
+            ts.setParameters(
+                ts.buildUponParameters()
+                    .setMaxVideoSize(maxW, proxyHeight.coerceAtLeast(360))
+                    .build()
+            )
+        }
+    }
+
+    val upperMediaKey = remember(trackSpans, cachedProxyUris, bypassEffects) {
+        trackSpans.map { sp ->
+            val c = sp.clip
+            val cached = if (!bypassEffects) cachedProxyUris[c.id] else null
+            val uriStr = cached ?: c.effectiveUriString().orEmpty()
+            val s = if (cached != null) 0L else c.effectiveTrimStartMs().coerceAtLeast(0L)
+            val e = if (cached != null) c.baseDurationMs() else c.effectiveTrimEndMs().coerceAtLeast(s + 250L)
+            "${c.id}|$uriStr|$s|$e|${c.isFrozen}"
+        }
+    }
+
+    LaunchedEffect(upperMediaKey) {
         val items = trackSpans.mapNotNull { sp ->
-            val u = sp.clip.effectiveUriString()?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
-                ?: return@mapNotNull null
-            val effStart = sp.clip.effectiveTrimStartMs().coerceAtLeast(0L)
-            val effEnd = sp.clip.effectiveTrimEndMs().coerceAtLeast(effStart + 250L)
-            val effSrcDur = sp.clip.effectiveSourceDurationMs().coerceAtLeast(effEnd)
-            val mb = MediaItem.Builder().setUri(u)
-            if (effStart > 30L || effEnd < effSrcDur - 30L) {
-                mb.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(effStart)
-                        .setEndPositionMs(effEnd)
-                        .build()
-                )
+            val cachedStr = if (!bypassEffects) cachedProxyUris[sp.clip.id] else null
+            if (cachedStr != null) {
+                val cu = runCatching { android.net.Uri.parse(cachedStr) }.getOrNull() ?: return@mapNotNull null
+                MediaItem.Builder().setUri(cu).build()
+            } else {
+                val u = sp.clip.effectiveUriString()?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                    ?: return@mapNotNull null
+                val effStart = sp.clip.effectiveTrimStartMs().coerceAtLeast(0L)
+                val effEnd = sp.clip.effectiveTrimEndMs().coerceAtLeast(effStart + 250L)
+                val effSrcDur = sp.clip.effectiveSourceDurationMs().coerceAtLeast(effEnd)
+                val mb = MediaItem.Builder().setUri(u)
+                if (effStart > 30L || effEnd < effSrcDur - 30L) {
+                    mb.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(effStart)
+                            .setEndPositionMs(effEnd)
+                            .build()
+                    )
+                }
+                mb.build()
             }
-            mb.build()
         }
         if (items.isNotEmpty()) {
             upperPlayer.setMediaItems(items, false)
@@ -2857,11 +3147,16 @@ private fun UpperVideoTrackPreviewLayer(
         }
     }
 
+    val isUpperBakedProxy = !bypassEffects && cachedProxyUris.containsKey(fallbackClip.id)
     val upperChainSignature = remember(upperSharedEffects) {
         upperSharedEffects.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" }
     }
     LaunchedEffect(
         trackIndex,
+        fallbackClip.id,
+        isUpperBakedProxy,
+        proxyHeight,
+        proxyFps,
         bypassEffects,
         upperChainSignature,
         snapshot.activePreset.id,
@@ -2890,8 +3185,10 @@ private fun UpperVideoTrackPreviewLayer(
             filterPreset = snapshot.activePreset,
             filterIntensity = snapshot.filterIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
-            bypass = bypassEffects,
+            bypass = bypassEffects || isUpperBakedProxy,
             bones = snapshot.bones,
+            targetHeight = proxyHeight,
+            targetFps = proxyFps,
         )
         upperPlayer.setVideoEffects(fx)
     }
@@ -2956,6 +3253,7 @@ private fun UpperVideoTrackPreviewLayer(
             1f - (localMs / 55f)
         } else 0f
         val timesliceActive = !bypassEffects &&
+            !isUpperBakedProxy &&
             fallbackClip.timeslice.isNodeModeActive() &&
             fallbackClip.timeslice.previewEnabled
         val timeslicePool = remember { TimeslicePreviewFramePool() }
@@ -3165,7 +3463,7 @@ private fun buildPreviewExoPlayer(context: android.content.Context): ExoPlayer {
     val trackSelector = DefaultTrackSelector(context).apply {
         setParameters(
             buildUponParameters()
-                .setMaxVideoSize(1280, 720)
+                .setMaxVideoSize(960, 540)
                 .build()
         )
     }

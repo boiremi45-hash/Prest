@@ -26,7 +26,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.ViewWeek
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -47,6 +49,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -692,11 +695,19 @@ fun TimesliceToolSheet(
     onApplyNodeMode: () -> Unit,
     onUpdateTimeslice: (TimesliceSettings, Boolean) -> Unit,
     onTogglePreview: () -> Unit,
+    isCapCutLooping: Boolean = false,
+    onToggleCapCutLoopPreview: () -> Unit = {},
     onRemoveTimeslice: () -> Unit,
     onSaveAsPreset: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var localSettings by remember(clip.id, clip.timeslice) { mutableStateOf(clip.timeslice) }
+    var localSettings by remember(clip.id) { mutableStateOf(clip.timeslice) }
+    var isSliding by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(clip.timeslice) {
+        if (!isSliding) {
+            localSettings = clip.timeslice
+        }
+    }
     val clipDurSec = clip.baseDurationMs() / 1000f
 
     Column(
@@ -814,7 +825,7 @@ fun TimesliceToolSheet(
                     }
                 }
                 Text(
-                    text = "Delay Glitch across cut (V1+V2) + Stretch Left transition (0.4s)",
+                    text = "3-frame Ghost Trail (0.8s cut) + Stretch Left (0.4s)",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     maxLines = 2,
@@ -927,7 +938,7 @@ fun TimesliceToolSheet(
                     ) {
                         Icon(Icons.Filled.Layers, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Object: All Videos (V1+V2) • Delay Glitch + Stretch Left",
+                            text = "0.8s Cut Window: 3-Frame Ghost Trail + Stretch Left",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                         )
@@ -935,63 +946,79 @@ fun TimesliceToolSheet(
 
                     TimesliceParamSlider(
                         label = "Amount",
-                        value = localSettings.capcutAmount,
+                        value = localSettings.clampedCapCutAmount(),
                         range = 0f..100f,
                         steps = 0,
-                        readout = "${localSettings.capcutAmount.roundToInt()}",
+                        readout = "${localSettings.clampedCapCutAmount().roundToInt()}",
                         sliderTag = "timeslice_capcut_amount_slider",
                         onValueChange = { v ->
+                            isSliding = true
                             val next = localSettings.copy(capcutAmount = v.coerceIn(0f, 100f))
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(localSettings, true)
+                        },
                     )
 
                     TimesliceParamSlider(
                         label = "Speed",
-                        value = localSettings.capcutSpeed,
+                        value = localSettings.clampedCapCutSpeed(),
                         range = 0f..100f,
                         steps = 0,
-                        readout = "${localSettings.capcutSpeed.roundToInt()}",
+                        readout = "${localSettings.clampedCapCutSpeed().roundToInt()}",
                         sliderTag = "timeslice_capcut_speed_slider",
                         onValueChange = { v ->
+                            isSliding = true
                             val next = localSettings.copy(capcutSpeed = v.coerceIn(0f, 100f))
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(localSettings, true)
+                        },
                     )
 
                     TimesliceParamSlider(
                         label = "Rotate",
-                        value = localSettings.capcutRotateDeg,
-                        range = 0f..360f,
+                        value = localSettings.clampedCapCutRotateDeg(),
+                        range = -20f..20f,
                         steps = 0,
-                        readout = "${localSettings.capcutRotateDeg.roundToInt()}°",
+                        readout = "${localSettings.clampedCapCutRotateDeg().roundToInt()}°",
                         sliderTag = "timeslice_capcut_rotate_slider",
                         onValueChange = { v ->
-                            val next = localSettings.copy(capcutRotateDeg = v.coerceIn(0f, 360f))
+                            isSliding = true
+                            val next = localSettings.copy(capcutRotateDeg = v.coerceIn(-20f, 20f))
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(localSettings, true)
+                        },
                     )
 
                     TimesliceParamSlider(
                         label = "Stretch Left Duration",
-                        value = localSettings.capcutStretchDurationSec,
+                        value = localSettings.clampedCapCutStretchSec(),
                         range = 0.3f..0.5f,
                         steps = 0,
-                        readout = String.format(Locale.US, "%.2fs", localSettings.capcutStretchDurationSec),
+                        readout = String.format(Locale.US, "%.2fs", localSettings.clampedCapCutStretchSec()),
                         sliderTag = "timeslice_capcut_stretch_slider",
                         onValueChange = { v ->
+                            isSliding = true
                             val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.3f, 0.5f)
                             val next = localSettings.copy(capcutStretchDurationSec = snapped)
                             localSettings = next
                             onUpdateTimeslice(next, false)
                         },
-                        onValueChangeFinished = { onUpdateTimeslice(localSettings, true) },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(localSettings, true)
+                        },
                     )
                 }
             } else {
@@ -1190,22 +1217,36 @@ fun TimesliceToolSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val isCapCutMode = localSettings.isCapCutModeActive()
                 OutlinedButton(
-                    onClick = onTogglePreview,
+                    onClick = {
+                        if (isCapCutMode) onToggleCapCutLoopPreview() else onTogglePreview()
+                    },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("timeslice_preview_button"),
                 ) {
+                    val activePreview = if (isCapCutMode) isCapCutLooping else localSettings.previewEnabled
                     Icon(
-                        imageVector = if (localSettings.previewEnabled) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        imageVector = when {
+                            isCapCutMode && isCapCutLooping -> Icons.Filled.Stop
+                            isCapCutMode -> Icons.Filled.PlayArrow
+                            localSettings.previewEnabled -> Icons.Filled.Visibility
+                            else -> Icons.Filled.VisibilityOff
+                        },
                         contentDescription = "Preview",
-                        tint = if (localSettings.previewEnabled) CyberCyan else TextSecondary,
+                        tint = if (activePreview) CyberCyan else TextSecondary,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (localSettings.previewEnabled) "Preview ON" else "Preview OFF",
+                        text = when {
+                            isCapCutMode && isCapCutLooping -> "Stop 0.8s"
+                            isCapCutMode -> "Preview"
+                            localSettings.previewEnabled -> "Preview ON"
+                            else -> "Preview OFF"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (localSettings.previewEnabled) CyberCyan else TextSecondary,
+                        color = if (activePreview) CyberCyan else TextSecondary,
                         maxLines = 1,
                     )
                 }

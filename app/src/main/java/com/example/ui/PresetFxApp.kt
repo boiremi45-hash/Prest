@@ -530,6 +530,9 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onToggleClippingMaskSelected: () -> Unit = viewModel::toggleClippingMaskSelected
     val onToggleMagneticSnapping: () -> Unit = viewModel::toggleMagneticSnapping
     val onUpdateSelectedClipProProps: (Boolean, (com.example.data.model.VideoClipSegment) -> com.example.data.model.VideoClipSegment) -> Unit = viewModel::updateSelectedClipProProps
+    val onSetPreviewQuality: (com.example.data.model.PreviewQuality) -> Unit = viewModel::setPreviewQuality
+    val onCyclePreviewQuality: () -> Unit = viewModel::cyclePreviewQuality
+    val onReportPreviewFrameDrop: () -> Unit = viewModel::reportPreviewFrameDrop
 }
 
 @OptIn(UnstableApi::class)
@@ -575,6 +578,10 @@ private fun EditorRouteHost(
     val selectedBoneId by viewModel.selectedBoneId.collectAsStateWithLifecycle()
     val isDrawingBoneMode by viewModel.isDrawingBoneMode.collectAsStateWithLifecycle()
     val previewCatalogEffect by viewModel.previewCatalogEffect.collectAsStateWithLifecycle()
+    val previewQuality by viewModel.previewQuality.collectAsStateWithLifecycle()
+    val autoDroppedTo360p by viewModel.autoDroppedTo360p.collectAsStateWithLifecycle()
+    val cachedProxyUris by viewModel.cachedProxyUris.collectAsStateWithLifecycle()
+    val isProxyCaching by viewModel.isProxyCaching.collectAsStateWithLifecycle()
 
     var pendingVideoTargetTrack by remember { mutableIntStateOf(0) }
     var pendingAudioTargetTrack by remember { mutableIntStateOf(0) }
@@ -845,6 +852,13 @@ private fun EditorRouteHost(
             projectZipShareLauncher.launch("$safeName.zip")
         },
         onUpdateSelectedClipProProps = bindings.onUpdateSelectedClipProProps,
+        previewQuality = previewQuality,
+        autoDroppedTo360p = autoDroppedTo360p,
+        cachedProxyUris = cachedProxyUris,
+        isProxyCaching = isProxyCaching,
+        onChangePreviewQuality = bindings.onSetPreviewQuality,
+        onReportPreviewFrameDrop = bindings.onReportPreviewFrameDrop,
+        onScheduleProxyCacheRefresh = { viewModel.scheduleProxyCacheRefresh(context) },
     )
 }
 

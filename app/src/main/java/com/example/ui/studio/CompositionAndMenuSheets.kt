@@ -65,6 +65,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AspectPreset
 import com.example.data.model.CanvasFitMode
+import com.example.data.model.PreviewQuality
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
@@ -95,6 +96,8 @@ private val COMP_RESOLUTION_CHOICES = listOf(
 fun StudioThreeDotMenuSheet(
     magneticSnapping: Boolean,
     hasClippingMask: Boolean,
+    previewQuality: PreviewQuality = PreviewQuality.AUTO,
+    onChangePreviewQuality: (PreviewQuality) -> Unit = {},
     onOpenCompositionSettings: () -> Unit,
     onShareProjectZip: () -> Unit,
     onOpenExport: () -> Unit,
@@ -144,9 +147,54 @@ fun StudioThreeDotMenuSheet(
                 onDismiss()
                 onCollaboratePro()
             }
-            MenuActionRow(Icons.Filled.Cached, "Pre-render", "menu_item_prerender") {
+            MenuActionRow(Icons.Filled.Cached, "Pre-render proxy cache", "menu_item_prerender") {
                 onDismiss()
                 onPreRender()
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Preview Quality",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PreviewQuality.entries.forEach { q ->
+                        val selected = q == previewQuality
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) CyberCyan.copy(alpha = 0.22f) else ObsidianBackground)
+                                .border(1.dp, if (selected) CyberCyan else OutlineSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onChangePreviewQuality(q)
+                                    onDismiss()
+                                }
+                                .padding(vertical = 8.dp)
+                                .testTag("menu_preview_quality_${q.name.lowercase()}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when (q) {
+                                    PreviewQuality.AUTO -> "Auto (540p)"
+                                    PreviewQuality.LOW -> "Low (360p)"
+                                    PreviewQuality.HIGH -> "High (720p)"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) CyberCyan else TextSecondary,
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 4.dp))

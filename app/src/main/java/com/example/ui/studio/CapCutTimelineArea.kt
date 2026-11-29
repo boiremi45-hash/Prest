@@ -164,6 +164,7 @@ fun CapCutTimelineArea(
     onUpdatePlayhead: (Long) -> Unit,
     onUpdateZoom: (Float) -> Unit,
     onScrubStart: () -> Unit = {},
+    onScrubEnd: () -> Unit = {},
     onCommitHistory: () -> Unit,
     onSelectClip: (String?) -> Unit,
     onSelectClipKeyframe: (clipId: String, kfId: String) -> Unit,
@@ -211,6 +212,7 @@ fun CapCutTimelineArea(
     val latestOnUpdatePlayhead by rememberUpdatedState(onUpdatePlayhead)
     val latestOnUpdateZoom by rememberUpdatedState(onUpdateZoom)
     val latestOnScrubStart by rememberUpdatedState(onScrubStart)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
 
     val safeVideoCount = videoTrackCount.coerceIn(1, 8)
     val textCfg = remember(trackConfigs) {
@@ -290,12 +292,11 @@ fun CapCutTimelineArea(
         }
 
         LaunchedEffect(hScrollState, pxPerSec, totalDurationMs, maxTimelineScrollPx) {
+            var wasScrolling = false
             snapshotFlow { hScrollState.value to hScrollState.isScrollInProgress }
                 .collect { (scrollPx, scrolling) ->
                     if (scrolling) {
-                        if (scrollPx > maxTimelineScrollPx) {
-                            hScrollState.scrollTo(maxTimelineScrollPx)
-                        }
+                        wasScrolling = true
                         val clampedPx = scrollPx.coerceIn(0, maxTimelineScrollPx)
                         val ms = ((clampedPx / latestPxPerSec) * 1000f)
                             .roundToLong()
@@ -303,6 +304,12 @@ fun CapCutTimelineArea(
                         if (ms != latestPlayheadMs) {
                             latestOnUpdatePlayhead(ms)
                         }
+                    } else if (wasScrolling) {
+                        wasScrolling = false
+                        if (scrollPx > maxTimelineScrollPx) {
+                            hScrollState.scrollTo(maxTimelineScrollPx)
+                        }
+                        latestOnScrubEnd()
                     }
                 }
         }
@@ -330,6 +337,7 @@ fun CapCutTimelineArea(
             Column(
                 modifier = Modifier
                     .width(TRACK_HEADER_WIDTH)
+                    .zIndex(2f)
                     .background(ObsidianSurface)
                     .padding(bottom = 10.dp),
             ) {
@@ -439,6 +447,7 @@ fun CapCutTimelineArea(
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .clipToBounds()
                     // 2-finger pinch zoom intercepted on Initial pass so horizontalScroll doesn't fight pinch
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -461,8 +470,9 @@ fun CapCutTimelineArea(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .horizontalScroll(hScrollState)
+                        .width(scrollableWidthDp)
+                        .clipToBounds()
                         .padding(bottom = 10.dp),
                 ) {
                     // 1. Time Ruler row (strictly aligned with pixelsPerSecond across full duration)
@@ -499,12 +509,14 @@ fun CapCutTimelineArea(
                         for (s in 0..maxTimelineSec step secStep) {
                             val xPx = halfViewportPx + s * pxPerSec
                             if (xPx in visStartPx..visEndPx) {
-                                Text(
-                                    text = formatRulerSeconds(s),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                    color = TextSecondary,
-                                    modifier = Modifier.offset { IntOffset((xPx - 14f).roundToInt(), 4) },
-                                )
+                                key("ruler_$s") {
+                                    Text(
+                                        text = formatRulerSeconds(s),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = TextSecondary,
+                                        modifier = Modifier.offset { IntOffset((xPx - 14f).roundToInt(), 4) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -612,12 +624,14 @@ fun CapCutTimelineArea(
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 lanes.forEachIndexed { subIdx, laneSpans ->
+                                    key("v_${trackIdx}_sub_$subIdx") {
                                     Box(
                                         modifier = Modifier
                                             .width(scrollableWidthDp)
                                             .height(laneHeightDp),
                                     ) {
                                         laneSpans.forEachIndexed { idx, span ->
+                                            key(span.clip.id) {
                                             val clip = span.clip
                                             val isSel = clip.id == selectedClipId
                                             val startPx = halfViewportPx + (span.startMs / 1000f) * pxPerSec
@@ -885,6 +899,7 @@ fun CapCutTimelineArea(
                                                     }
                                                 }
                                             }
+                                            } // end key(span.clip.id)
                                         }
 
                                         // V1 tail: Ending card + '+' append button pinned at exact totalDurationMs + floating Mute
@@ -1006,6 +1021,7 @@ fun CapCutTimelineArea(
                                             }
                                         }
                                     }
+                                    } // end key(v_${trackIdx}_sub_$subIdx)
                                 }
                             }
                             Box(
@@ -1209,6 +1225,8 @@ fun CapCutTimelineArea(
                                 latestOnUpdatePlayhead(nextMs)
                             }
                         },
+                        onDragEnd = { latestOnScrubEnd() },
+                        onDragCancel = { latestOnScrubEnd() },
                     )
                 }
                 .testTag("timeline_playhead"),
@@ -1462,6 +1480,7 @@ private fun <T> TimelineTrackLaneRow(
     ) {
         items.forEachIndexed { idx, item ->
             val id = itemId(item)
+            key(id) {
             val startMs = startMsOf(item)
             val endMs = endMsOf(item)
             val isSelected = id == selectedId
@@ -1579,6 +1598,7 @@ private fun <T> TimelineTrackLaneRow(
                     )
                 }
             }
+            } // end key(id)
         }
     }
 }
