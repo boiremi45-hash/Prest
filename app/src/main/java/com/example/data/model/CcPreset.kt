@@ -3,6 +3,7 @@ package com.example.data.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.UUID
 
 enum class PresetCategory(val label: String) {
     COLOR_GRADE("Color Grade"),
@@ -23,6 +24,38 @@ enum class CcSortMode(val label: String) {
     NAME_AZ("A-Z"),
     FAVOURITES("Favourites"),
 }
+
+@Serializable
+data class CcEffectKeyframe(
+    val time01: Float,
+    val value: Float,
+    val easing: String = "linear",
+)
+
+@Serializable
+data class CcLayerEffectSpec(
+    val effectId: String = "",
+    val effectType: String = "color",
+    val displayName: String = "Color Adjust",
+    val enabled: Boolean = true,
+    val scalarValues: Map<String, Float> = emptyMap(),
+    val keyframes: Map<String, List<CcEffectKeyframe>> = emptyMap(),
+    val curves: RgbCurvesSpec? = null,
+    val hsl: Map<HslColorBand, HslBandValue> = emptyMap(),
+)
+
+@Serializable
+data class CcLayerSpec(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Adjustment Layer",
+    val isEnabled: Boolean = true,
+    val blendMode: String = "normal",
+    val opacity: Float = 1.0f,
+    val start01: Float = 0f,
+    val end01: Float = 1f,
+    val effects: List<CcLayerEffectSpec> = emptyList(),
+    val unsupportedEffects: List<String> = emptyList(),
+)
 
 @Serializable
 data class CcPreset(
@@ -62,6 +95,8 @@ data class CcPreset(
     val hslJson: String = "",
     val rawHeaderSnippet: String = "",
     val keyframesJson: String = "",
+    val layersJson: String = "",
+    val unsupportedEffects: List<String> = emptyList(),
     val folderName: String = "My CCs",
     val usageCount: Long = 0L,
     val createdAtMillis: Long = 0L,
@@ -90,11 +125,23 @@ data class CcPreset(
             kotlin.math.abs(rotationDegrees) > 0.1 ||
             lutData.isNotBlank() ||
             curvesJson.isNotBlank() ||
-            hslJson.isNotBlank()
+            hslJson.isNotBlank() ||
+            layersJson.isNotBlank()
 
     fun decodeCurves(): RgbCurvesSpec? = decodeCurves(curvesJson)
 
     fun decodeHsl(): Map<HslColorBand, HslBandValue> = decodeHsl(hslJson)
+
+    fun decodeLayers(): List<CcLayerSpec> = decodeLayers(layersJson)
+
+    fun resolvedLayers(): List<CcLayerSpec> {
+        val decoded = decodeLayers()
+        if (decoded.isNotEmpty()) return decoded
+        if (!hasAnyVisualEffect()) return emptyList()
+        return listOf(synthesizeSingleLayerFromPreset(this))
+    }
+
+    fun layerCount(): Int = decodeLayers().size.coerceAtLeast(if (hasAnyVisualEffect()) 1 else 0)
 
     fun clamped(): CcPreset = copy(
         name = name.trim().take(80).ifEmpty { "Untitled CC" },
@@ -129,6 +176,8 @@ data class CcPreset(
         hslJson = hslJson.take(8_000),
         rawHeaderSnippet = rawHeaderSnippet.take(1000),
         keyframesJson = keyframesJson.take(12_000),
+        layersJson = layersJson.take(140_000),
+        unsupportedEffects = unsupportedEffects.distinct().take(32).map { it.take(96) },
         folderName = folderName.trim().take(48).ifEmpty { "My CCs" },
         usageCount = usageCount.coerceAtLeast(0L),
     )
@@ -155,5 +204,62 @@ data class CcPreset(
 
         fun encodeHsl(hsl: Map<HslColorBand, HslBandValue>): String =
             if (hsl.isEmpty()) "" else ccJsonCodec.encodeToString(hsl)
+
+        fun decodeLayers(raw: String): List<CcLayerSpec> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching { ccJsonCodec.decodeFromString<List<CcLayerSpec>>(raw) }.getOrDefault(emptyList())
+        }
+
+        fun encodeLayers(layers: List<CcLayerSpec>): String =
+            if (layers.isEmpty()) "" else ccJsonCodec.encodeToString(layers)
+
+        fun synthesizeSingleLayerFromPreset(preset: CcPreset): CcLayerSpec {
+            val effects = mutableListOf<CcLayerEffectSpec>()
+            val scalars = linkedMapOf<String, Float>()
+            if (kotlin.math.abs(preset.exposure) > 0.005) scalars["exposure"] = preset.exposure.toFloat()
+            if (kotlin.math.abs(preset.brightness) > 0.005) scalars["brightness"] = preset.brightness.toFloat()
+            if (kotlin.math.abs(preset.contrast) > 0.005) scalars["contrast"] = preset.contrast.toFloat()
+            if (kotlin.math.abs(preset.saturation) > 0.2) scalars["saturation"] = preset.saturation.toFloat()
+            if (kotlin.math.abs(preset.hueShift) > 0.2) scalars["hue_shift"] = preset.hueShift.toFloat()
+            if (kotlin.math.abs(preset.temperature) > 0.005) scalars["temperature"] = preset.temperature.toFloat()
+            if (kotlin.math.abs(preset.tint) > 0.005) scalars["tint"] = preset.tint.toFloat()
+            if (kotlin.math.abs(preset.highlights) > 0.005) scalars["highlights"] = preset.highlights.toFloat()
+            if (kotlin.math.abs(preset.shadows) > 0.005) scalars["shadows"] = preset.shadows.toFloat()
+            if (scalars.isNotEmpty()) {
+                effects += CcLayerEffectSpec(
+                    effectId = "color_grade",
+                    effectType = "color",
+                    displayName = "Color Grade",
+                    scalarValues = scalars,
+                )
+            }
+            if (preset.glowIntensity > 0.005) {
+                effects += CcLayerEffectSpec("glow", "glow", "Glow", scalarValues = mapOf("glow" to preset.glowIntensity.toFloat()))
+            }
+            if (preset.vignetteIntensity > 0.005) {
+                effects += CcLayerEffectSpec("vignette", "vignette", "Vignette", scalarValues = mapOf("vignette" to preset.vignetteIntensity.toFloat()))
+            }
+            if (preset.grainAmount > 0.005) {
+                effects += CcLayerEffectSpec("grain", "grain", "Film Grain", scalarValues = mapOf("grain" to preset.grainAmount.toFloat()))
+            }
+            if (preset.blurRadius > 0.05) {
+                effects += CcLayerEffectSpec("blur", "blur", "Optical Blur", scalarValues = mapOf("blur" to preset.blurRadius.toFloat()))
+            }
+            val curves = preset.decodeCurves()
+            if (curves != null && !curves.isIdentity()) {
+                effects += CcLayerEffectSpec("curves", "curves", "Tone Curves", curves = curves)
+            }
+            val hsl = preset.decodeHsl()
+            if (hsl.isNotEmpty()) {
+                effects += CcLayerEffectSpec("hsl", "hsl", "HSL Mix", hsl = hsl)
+            }
+            return CcLayerSpec(
+                id = "layer_${preset.id.ifBlank { "default" }}_0",
+                name = preset.name.ifBlank { "CC Grade" },
+                isEnabled = true,
+                effects = effects,
+                unsupportedEffects = preset.unsupportedEffects,
+            )
+        }
     }
 }

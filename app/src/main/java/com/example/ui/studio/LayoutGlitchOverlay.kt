@@ -62,7 +62,7 @@ import com.example.ui.theme.TextSecondary
 import kotlin.math.sin
 import kotlin.random.Random
 
-private const val LUNA_GLITCH_CHARSET = "LUNA01XY#%*+=-<>[]{}0123456789/\\"
+internal const val LUNA_GLITCH_CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ#@%_"
 
 @Composable
 fun LayoutGlitchOverlay(

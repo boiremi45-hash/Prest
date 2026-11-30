@@ -320,6 +320,8 @@ class VideoExportManager(private val context: Context) {
                 filterIntensity = clipEffectiveCcInt,
                 config = config,
                 bones = snapshot.bones,
+                ccTracks = if (snapshot.ccEnabled) snapshot.ccTracks else emptyList(),
+                ccEnabled = snapshot.ccEnabled,
             )
 
             val itemBuilder = EditedMediaItem.Builder(mediaBuilder.build())
@@ -620,6 +622,8 @@ class VideoExportManager(private val context: Context) {
             bones = emptyList(),
             includeClipTransformInGl = false,
             includeOverlaysAndTexts = false,
+            ccTracks = if (snapshot.ccEnabled) snapshot.ccTracks else emptyList(),
+            ccEnabled = snapshot.ccEnabled,
         )
         val editedItem = EditedMediaItem.Builder(mediaBuilder.build())
             .setRemoveAudio(true)

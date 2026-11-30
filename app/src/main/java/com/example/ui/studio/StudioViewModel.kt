@@ -22,6 +22,7 @@ import com.example.data.model.EasingGraph
 import com.example.data.model.EditorLayoutMode
 import com.example.data.model.ExportRecord
 import com.example.data.model.CcPreset
+import com.example.data.model.CcTrackItem
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.KeyframeNode
 import com.example.data.model.LunaEffectsCatalog
@@ -174,6 +175,9 @@ class StudioViewModel(
     private val _selectedAudioId = MutableStateFlow<String?>(null)
     val selectedAudioId: StateFlow<String?> = _selectedAudioId.asStateFlow()
 
+    private val _selectedCcTrackId = MutableStateFlow<String?>(null)
+    val selectedCcTrackId: StateFlow<String?> = _selectedCcTrackId.asStateFlow()
+
     private val _keyframeModeEnabled = MutableStateFlow(false)
     val keyframeModeEnabled: StateFlow<Boolean> = _keyframeModeEnabled.asStateFlow()
 
@@ -253,6 +257,7 @@ class StudioViewModel(
 
     private var autosaveJob: Job? = null
     private var hasModifiedInSession = false
+    private var hasShownFrameDropToast = false
 
     init {
         seedStarterPackIfEmpty()
@@ -301,7 +306,17 @@ class StudioViewModel(
         if (_previewQuality.value == PreviewQuality.AUTO && !_autoDroppedTo360p.value) {
             _autoDroppedTo360p.value = true
             ProxyEffectPreviewCache.invalidateAll()
-            _statusMessage.value = "Frame-drop guard: stepped preview to 360p for smooth playback"
+            if (!hasShownFrameDropToast) {
+                hasShownFrameDropToast = true
+                _statusMessage.value = "Preview adjusted to 360p for smooth playback"
+            }
+        }
+    }
+
+    fun recoverPreviewQuality() {
+        if (_previewQuality.value == PreviewQuality.AUTO && _autoDroppedTo360p.value) {
+            _autoDroppedTo360p.value = false
+            ProxyEffectPreviewCache.invalidateAll()
         }
     }
 
@@ -330,6 +345,7 @@ class StudioViewModel(
         _selectedEffectId.value = null
         _selectedTextId.value = null
         _selectedAudioId.value = null
+        _selectedCcTrackId.value = null
         _selectedKeyframeId.value = null
         _selectedVolumeKeyframeId.value = null
     }
@@ -357,6 +373,11 @@ class StudioViewModel(
     fun selectAudioTrack(audioId: String?) {
         clearAllTrackSelections()
         _selectedAudioId.value = audioId
+    }
+
+    fun selectCcTrack(ccTrackId: String?) {
+        clearAllTrackSelections()
+        _selectedCcTrackId.value = ccTrackId
     }
 
     fun commitTimelineHistory() {
@@ -2754,9 +2775,40 @@ class StudioViewModel(
         _statusMessage.value = "Reset selected clip settings"
     }
 
+    private fun buildCcTrackItem(preset: CcPreset, durMs: Long): CcTrackItem {
+        val safeEnd = durMs.coerceAtLeast(1_000L)
+        return CcTrackItem(
+            id = UUID.randomUUID().toString(),
+            presetId = preset.id,
+            name = preset.name.ifBlank { "CC Grade" },
+            startMs = 0L,
+            endMs = safeEnd,
+            isEnabled = true,
+            intensity = 1.0f,
+            syncedToTimelineEnd = true,
+            layers = preset.resolvedLayers(),
+            presetSnapshot = preset,
+            unsupportedEffects = preset.unsupportedEffects,
+        )
+    }
+
+    private fun upsertTimelineCcTrack(
+        existing: List<CcTrackItem>,
+        newTrack: CcTrackItem,
+    ): List<CcTrackItem> {
+        val idx = existing.indexOfFirst { it.syncedToTimelineEnd }
+        return if (idx >= 0) {
+            existing.mapIndexed { i, item -> if (i == idx) newTrack else item }
+        } else {
+            existing + newTrack
+        }
+    }
+
     fun applyPreset(preset: CcPreset) {
         val targetClip = activeClipAtPlayhead()
         val targetLocked = _snapshot.value.isVideoTrackLocked(targetClip.trackIndex)
+        val totalDur = totalTimelineDurationMs().coerceAtLeast(1_000L)
+        val newTrack = buildCcTrackItem(preset, totalDur)
         mutate { s ->
             val recents = if (preset.id.isNotBlank()) (listOf(preset.id) + s.presetRecentIds).distinct().take(16) else s.presetRecentIds
             val updatedClips = if (!targetLocked) {
@@ -2766,15 +2818,20 @@ class StudioViewModel(
             } else s.clips
             s.copy(
                 clips = updatedClips,
+                ccTracks = upsertTimelineCcTrack(s.ccTracks, newTrack),
                 activePreset = preset,
                 filterIntensity = 1.0f,
                 ccEnabled = true,
                 presetRecentIds = recents,
             )
         }
-        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+        _selectedCcTrackId.value = newTrack.id
+        ProxyEffectPreviewCache.invalidateAll()
         if (preset.id.isNotBlank()) {
             viewModelScope.launch { repository.incrementUsage(preset.id) }
+        }
+        if (preset.unsupportedEffects.isNotEmpty()) {
+            _statusMessage.value = "Applied ${preset.name} (${newTrack.layers.size} layers) • ${preset.unsupportedEffects.first()}"
         }
     }
 
@@ -2785,9 +2842,12 @@ class StudioViewModel(
             val updatedClips = s.clips.map { c ->
                 if (c.id == targetClip.id) c.copy(ccIntensity = safe) else c
             }
-            s.copy(clips = updatedClips, filterIntensity = safe)
+            val updatedCcTracks = s.ccTracks.map { t ->
+                if (t.id == _selectedCcTrackId.value || t.syncedToTimelineEnd) t.copy(intensity = safe) else t
+            }
+            s.copy(clips = updatedClips, ccTracks = updatedCcTracks, filterIntensity = safe)
         }
-        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+        ProxyEffectPreviewCache.invalidateAll()
     }
 
     fun updateSelectedClipCcLive(cc: CcPreset, intensity: Float, commitHistory: Boolean = false) {
@@ -2795,16 +2855,31 @@ class StudioViewModel(
         if (_snapshot.value.isVideoTrackLocked(targetClip.trackIndex)) return
         val safe = intensity.coerceIn(0f, 1f)
         mutate(pushHistory = commitHistory) { s ->
+            val updatedCcTracks = if (s.ccTracks.isEmpty()) {
+                listOf(buildCcTrackItem(cc, totalTimelineDurationMs()).copy(intensity = safe))
+            } else {
+                s.ccTracks.map { t ->
+                    if (t.id == _selectedCcTrackId.value || t.syncedToTimelineEnd) {
+                        t.copy(
+                            name = cc.name.ifBlank { t.name },
+                            intensity = safe,
+                            layers = cc.resolvedLayers(),
+                            presetSnapshot = cc,
+                        )
+                    } else t
+                }
+            }
             s.copy(
                 clips = s.clips.map { c ->
                     if (c.id == targetClip.id) c.copy(ccPreset = cc, ccIntensity = safe) else c
                 },
+                ccTracks = updatedCcTracks,
                 activePreset = cc,
                 filterIntensity = safe,
                 ccEnabled = true,
             )
         }
-        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
+        ProxyEffectPreviewCache.invalidateAll()
     }
 
     fun removeCcFromSelectedClip() {
@@ -2815,12 +2890,108 @@ class StudioViewModel(
                 clips = s.clips.map { c ->
                     if (c.id == targetClip.id) c.copy(ccPreset = null, ccIntensity = 1.0f) else c
                 },
+                ccTracks = emptyList(),
                 activePreset = CcPreset(),
                 filterIntensity = 1.0f,
             )
         }
-        ProxyEffectPreviewCache.invalidateClip(targetClip.id)
-        _statusMessage.value = "Removed CC from clip"
+        _selectedCcTrackId.value = null
+        ProxyEffectPreviewCache.invalidateAll()
+        _statusMessage.value = "Removed CC from timeline"
+    }
+
+    fun toggleCcTrackEnabled(trackId: String) {
+        mutate { s ->
+            s.copy(
+                ccTracks = s.ccTracks.map { t ->
+                    if (t.id == trackId) t.copy(isEnabled = !t.isEnabled) else t
+                }
+            )
+        }
+        ProxyEffectPreviewCache.invalidateAll()
+    }
+
+    fun toggleCcLayerEnabled(trackId: String, layerId: String) {
+        mutate { s ->
+            s.copy(
+                ccTracks = s.ccTracks.map { t ->
+                    if (t.id != trackId) t
+                    else {
+                        val updatedLayers = t.layers.map { l ->
+                            if (l.id == layerId) l.copy(isEnabled = !l.isEnabled) else l
+                        }
+                        t.copy(layers = updatedLayers)
+                    }
+                }
+            )
+        }
+        ProxyEffectPreviewCache.invalidateAll()
+    }
+
+    fun updateCcTrackIntensity(trackId: String, intensity: Float, commitHistory: Boolean = false) {
+        val safe = intensity.coerceIn(0f, 1f)
+        mutate(pushHistory = commitHistory) { s ->
+            s.copy(
+                ccTracks = s.ccTracks.map { t ->
+                    if (t.id == trackId) t.copy(intensity = safe) else t
+                },
+                filterIntensity = safe,
+            )
+        }
+        ProxyEffectPreviewCache.invalidateAll()
+    }
+
+    fun moveCcTrack(trackId: String, deltaMs: Long) {
+        val maxDur = totalTimelineDurationMs().coerceAtLeast(1_000L)
+        mutate(pushHistory = false) { s ->
+            s.copy(
+                ccTracks = s.ccTracks.map { t ->
+                    if (t.id != trackId) t
+                    else {
+                        val len = (t.endMs - t.startMs).coerceAtLeast(300L)
+                        val newStart = (t.startMs + deltaMs).coerceIn(0L, (maxDur - len).coerceAtLeast(0L))
+                        t.copy(startMs = newStart, endMs = newStart + len, syncedToTimelineEnd = false)
+                    }
+                }
+            )
+        }
+    }
+
+    fun trimCcTrackEdge(trackId: String, isStart: Boolean, deltaMs: Long) {
+        val maxDur = totalTimelineDurationMs().coerceAtLeast(1_000L)
+        mutate(pushHistory = false) { s ->
+            s.copy(
+                ccTracks = s.ccTracks.map { t ->
+                    if (t.id != trackId) t
+                    else if (isStart) {
+                        t.copy(
+                            startMs = (t.startMs + deltaMs).coerceIn(0L, t.endMs - 300L),
+                            syncedToTimelineEnd = false,
+                        )
+                    } else {
+                        val maxEnd = maxOf(maxDur, t.endMs)
+                        t.copy(
+                            endMs = (t.endMs + deltaMs).coerceIn(t.startMs + 300L, maxEnd),
+                            syncedToTimelineEnd = false,
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteCcTrack(trackId: String) {
+        mutate { s ->
+            val remaining = s.ccTracks.filterNot { it.id == trackId }
+            s.copy(
+                ccTracks = remaining,
+                activePreset = if (remaining.isEmpty()) CcPreset() else s.activePreset,
+                clips = if (remaining.isEmpty()) s.clips.map { it.copy(ccPreset = null) } else s.clips,
+            )
+        }
+        if (_selectedCcTrackId.value == trackId) _selectedCcTrackId.value = null
+        ProxyEffectPreviewCache.invalidateAll()
+        _statusMessage.value = "Deleted CC track"
     }
 
     fun saveSelectedClipCc(
@@ -3637,6 +3808,8 @@ class StudioViewModel(
     fun applyPresetWithFit(preset: CcPreset) {
         val activeClip = activeClipAtPlayhead()
         val fit = _snapshot.value.fitPresetToClip
+        val totalDur = totalTimelineDurationMs().coerceAtLeast(1_000L)
+        val newTrack = buildCcTrackItem(preset, totalDur)
         val generatedKfs = PresetKeyframeStretchHelper.buildClipKeyframes(
             preset = preset,
             targetClipDurationMs = activeClip.timelineDurationMs(),
@@ -3659,18 +3832,22 @@ class StudioViewModel(
                 activePreset = preset,
                 filterIntensity = 1.0f,
                 ccEnabled = true,
+                ccTracks = upsertTimelineCcTrack(s.ccTracks, newTrack),
                 presetRecentIds = recents,
                 clips = updatedClips,
             )
         }
-        ProxyEffectPreviewCache.invalidateClip(activeClip.id)
+        _selectedCcTrackId.value = newTrack.id
+        ProxyEffectPreviewCache.invalidateAll()
         if (preset.id.isNotBlank()) {
             viewModelScope.launch { repository.incrementUsage(preset.id) }
         }
+        val layerNote = if (newTrack.layers.size > 1) " (${newTrack.layers.size} layers)" else ""
+        val unsupportedNote = preset.unsupportedEffects.firstOrNull()?.let { " • $it" }.orEmpty()
         _statusMessage.value = if (generatedKfs.isNotEmpty() && fit) {
-            "Applied ${preset.name} (keyframes fit to clip)"
+            "Applied ${preset.name}$layerNote (keyframes fit)$unsupportedNote"
         } else {
-            "Applied ${preset.name}"
+            "Applied ${preset.name}$layerNote$unsupportedNote"
         }
     }
 
@@ -3903,7 +4080,17 @@ class StudioViewModel(
     private fun mutate(pushHistory: Boolean = true, transform: (TimelineSnapshot) -> TimelineSnapshot) {
         hasModifiedInSession = true
         val current = _snapshot.value
-        val updated = transform(current)
+        val rawUpdated = transform(current)
+        val updated = if (rawUpdated.clips != current.clips && rawUpdated.ccTracks.any { it.syncedToTimelineEnd }) {
+            val newDur = computeTotalVideoDurationMs(rawUpdated.clips).coerceAtLeast(1_000L)
+            rawUpdated.copy(
+                ccTracks = rawUpdated.ccTracks.map { t ->
+                    if (t.syncedToTimelineEnd) t.copy(startMs = 0L, endMs = newDur) else t
+                }
+            )
+        } else {
+            rawUpdated
+        }
         if (updated != current) {
             if (pushHistory) {
                 undoStack.addLast(current)

@@ -36,6 +36,7 @@ import com.example.data.model.AdjustSettings
 import com.example.data.model.AspectPreset
 import com.example.data.model.CanvasFitMode
 import com.example.data.model.CcPreset
+import com.example.data.model.CcTrackItem
 import com.example.data.model.ClipTimelineSpan
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.MotionBlurSettings
@@ -195,6 +196,8 @@ object VideoEffectsEngine {
         bones: List<RigBone> = emptyList(),
         targetHeight: Int = 540,
         targetFps: Int = 30,
+        ccTracks: List<CcTrackItem> = emptyList(),
+        ccEnabled: Boolean = true,
     ): List<Effect> {
         val safeProxyH = ((targetHeight.coerceIn(240, 720)) / 2) * 2
         val safeProxyFps = targetFps.coerceIn(12, 30)
@@ -221,6 +224,8 @@ object VideoEffectsEngine {
             targetFps = safeProxyFps,
             applyProxyDownscaleFirst = true,
             bones = bones,
+            ccTracks = ccTracks,
+            ccEnabled = ccEnabled,
         )
     }
 
@@ -241,6 +246,8 @@ object VideoEffectsEngine {
         includeClipTransformInGl: Boolean = true,
         includeOverlaysAndTexts: Boolean = true,
         overrideTargetHeight: Int? = null,
+        ccTracks: List<CcTrackItem> = emptyList(),
+        ccEnabled: Boolean = true,
     ): Effects {
         val spans = com.example.data.model.computeTrackSpans(allClips, clip.trackIndex)
         val transitionWindows = buildTransitionWindows(spans, transitions)
@@ -299,7 +306,10 @@ object VideoEffectsEngine {
             transitionWindows = localTransitions,
             capcutGhostWindows = localGhostWindows,
             bypass = false,
+            timelineOffsetMs = clipStartInTimelineMs,
             bones = bones,
+            ccEnabled = ccEnabled,
+            ccTracks = ccTracks,
         )
 
         val resolvedHeight = overrideTargetHeight ?: config.resolution.targetHeight
@@ -326,6 +336,8 @@ object VideoEffectsEngine {
             applyProxyDownscaleFirst = overrideTargetHeight != null,
             bones = bones,
             exportConfig = config,
+            ccTracks = ccTracks,
+            ccEnabled = ccEnabled,
         )
 
         val audioProcessors = mutableListOf<AudioProcessor>()
@@ -362,6 +374,8 @@ object VideoEffectsEngine {
         timelineOffsetMs: Long = 0L,
         bones: List<RigBone> = emptyList(),
         capcutGhostWindows: List<CapCutGhostWindow> = emptyList(),
+        ccEnabled: Boolean = true,
+        ccTracks: List<CcTrackItem> = emptyList(),
     ): LunaShaderParams {
         val fi = filterIntensity.coerceIn(0f, 1f)
         val effectiveMotionBlur = if (
@@ -406,6 +420,10 @@ object VideoEffectsEngine {
             removeBackground = clip.removeBackground,
             depthAmount = clip.depthAmount,
             bones = bones,
+            ccEnabled = ccEnabled,
+            ccTracks = ccTracks,
+            fallbackCcPreset = filterPreset,
+            fallbackCcIntensity = fi,
         )
     }
 
@@ -440,6 +458,8 @@ object VideoEffectsEngine {
         applyProxyDownscaleFirst: Boolean = false,
         bones: List<RigBone> = emptyList(),
         exportConfig: ExportConfig? = null,
+        ccTracks: List<CcTrackItem> = emptyList(),
+        ccEnabled: Boolean = true,
     ): List<Effect> {
         val pipeline = mutableListOf<Effect>()
 
@@ -531,21 +551,26 @@ object VideoEffectsEngine {
         )
 
         // 2. Hardware 3D LUT for .cube Preset AND/OR RGB Curves + Highlights/Shadows/HSL/ColorWheel + XML CC Curves/HSL
-        val presetCube = if (filterPreset.lutSize >= 2 && filterPreset.lutData.isNotBlank()) {
+        val presetCube = if (ccEnabled && filterPreset.lutSize >= 2 && filterPreset.lutData.isNotBlank()) {
             CubeLutParser.decodeToCubeArray(filterPreset.lutSize, filterPreset.lutData)
         } else {
             null
         }
-        val effectiveLutAdjust = RgbCurveLutBuilder.mergeCcIntoAdjust(
-            adjust = adjust,
-            cc = filterPreset,
-            intensity = filterIntensity,
-        )
+        val effectiveLutAdjust = if (ccEnabled) {
+            RgbCurveLutBuilder.mergeCcTracksIntoAdjust(
+                adjust = adjust,
+                ccTracks = ccTracks,
+                fallbackCc = filterPreset,
+                fallbackIntensity = filterIntensity,
+            )
+        } else {
+            adjust
+        }
         if (!RgbCurveLutBuilder.isNeutral(effectiveLutAdjust, presetCube)) {
             val combinedCube = RgbCurveLutBuilder.buildCombinedLut(
                 adjust = effectiveLutAdjust,
                 baseCube = presetCube,
-                baseCubeIntensity = filterIntensity.coerceIn(0f, 1f),
+                baseCubeIntensity = if (ccEnabled) filterIntensity.coerceIn(0f, 1f) else 0f,
             )
             pipeline.add(SingleColorLut.createFromCube(combinedCube))
         }

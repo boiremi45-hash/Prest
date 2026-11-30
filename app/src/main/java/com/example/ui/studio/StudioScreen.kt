@@ -151,6 +151,7 @@ import com.example.domain.video.TimeslicePreviewFramePool
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoEffectsEngine
 import com.example.domain.video.VideoMetadata
+import com.example.ui.components.CcTrackInspectorDialog
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.ObsidianBackground
@@ -372,7 +373,16 @@ fun StudioScreen(
     isProxyCaching: Boolean = false,
     onChangePreviewQuality: (PreviewQuality) -> Unit = {},
     onReportPreviewFrameDrop: () -> Unit = {},
+    onRecoverPreviewQuality: () -> Unit = {},
     onScheduleProxyCacheRefresh: () -> Unit = {},
+    selectedCcTrackId: String? = null,
+    onSelectCcTrack: (String?) -> Unit = {},
+    onToggleCcTrackEnabled: (String) -> Unit = {},
+    onToggleCcLayerEnabled: (String, String) -> Unit = { _, _ -> },
+    onUpdateCcTrackIntensity: (String, Float, Boolean) -> Unit = { _, _, _ -> },
+    onMoveCcTrack: (String, Long) -> Unit = { _, _ -> },
+    onTrimCcTrackEdge: (String, Boolean, Long) -> Unit = { _, _, _ -> },
+    onDeleteCcTrack: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -478,6 +488,7 @@ fun StudioScreen(
     var showThreeDotMenu by remember { mutableStateOf(false) }
     var showCompositionSettings by remember { mutableStateOf(false) }
     var showPreviewQualityMenu by remember { mutableStateOf(false) }
+    var inspectedCcTrackId by remember { mutableStateOf<String?>(null) }
     var selectedNodeKey by remember { mutableStateOf("video") }
     var isPlaying by remember { mutableStateOf(false) }
     var capcutLoopWindowMs by remember { mutableStateOf<LongRange?>(null) }
@@ -506,15 +517,19 @@ fun StudioScreen(
     val latestOnUpdatePlayhead by rememberUpdatedState(onUpdatePlayhead)
     val latestCapcutLoopWindowMs by rememberUpdatedState(capcutLoopWindowMs)
     val latestOnReportFrameDrop by rememberUpdatedState(onReportPreviewFrameDrop)
+    val latestOnRecoverPreviewQuality by rememberUpdatedState(onRecoverPreviewQuality)
+    val latestAutoDroppedTo360p by rememberUpdatedState(autoDroppedTo360p)
     val latestPreviewQuality by rememberUpdatedState(previewQuality)
 
     val hasAnySelection = selectedClipId != null ||
         selectedOverlayId != null ||
         selectedEffectId != null ||
         selectedTextId != null ||
-        selectedAudioId != null
-    BackHandler(enabled = showLayoutSwitcher || showThreeDotMenu || showCompositionSettings || activeSheet != ActiveEditorSheet.NONE || hasAnySelection) {
+        selectedAudioId != null ||
+        selectedCcTrackId != null
+    BackHandler(enabled = inspectedCcTrackId != null || showLayoutSwitcher || showThreeDotMenu || showCompositionSettings || activeSheet != ActiveEditorSheet.NONE || hasAnySelection) {
         when {
+            inspectedCcTrackId != null -> inspectedCcTrackId = null
             showCompositionSettings -> showCompositionSettings = false
             showThreeDotMenu -> showThreeDotMenu = false
             showLayoutSwitcher -> showLayoutSwitcher = false
@@ -583,6 +598,8 @@ fun StudioScreen(
             capcutGhostWindows = capcutGhostWindows,
             bypass = bypassEffects,
             timelineOffsetMs = currentTimelineOffsetMs,
+            ccEnabled = snapshot.ccEnabled,
+            ccTracks = snapshot.ccTracks,
         )
     }
 
@@ -725,6 +742,7 @@ fun StudioScreen(
         proxyFps,
         bypassEffects,
         snapshot.ccEnabled,
+        snapshot.ccTracks,
         activeChainSignature,
         previewCatalogEffect?.shaderKey,
         previewClip.ccPreset,
@@ -762,6 +780,8 @@ fun StudioScreen(
             bones = snapshot.bones,
             targetHeight = proxyHeight,
             targetFps = proxyFps,
+            ccTracks = snapshot.ccTracks,
+            ccEnabled = snapshot.ccEnabled,
         )
         exoPlayer.setVideoEffects(fx)
         if (!isPlaying) {
@@ -769,10 +789,16 @@ fun StudioScreen(
         }
     }
 
-    // Immediate V1 frame refresh on clip property edits when paused
+    // Immediate V1 frame refresh on clip property or CC track edits when paused
     LaunchedEffect(
         previewClip.id,
         previewClip.adjust,
+        previewClip.ccPreset,
+        previewClip.ccIntensity,
+        snapshot.ccEnabled,
+        snapshot.ccTracks,
+        snapshot.activePreset,
+        snapshot.filterIntensity,
         snapshot.effectLayers,
         previewClip.transform,
         previewClip.mask,
@@ -862,8 +888,12 @@ fun StudioScreen(
     // Single-Source-of-Truth monotonic playhead clock (zero 00:00->00:01->00:00 bounce, buffering hold, 0.8s loop window & frame-drop monitor)
     LaunchedEffect(isPlaying, hasAnyVideoMedia, capcutLoopWindowMs) {
         if (!isPlaying || !hasAnyVideoMedia) {
+            exoPlayer.playWhenReady = false
             exoPlayer.pause()
             return@LaunchedEffect
+        }
+        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            exoPlayer.prepare()
         }
         val initialTotal = latestTotalDurationMs.coerceAtLeast(1_000L)
         val initialLoop = capcutLoopWindowMs
@@ -872,7 +902,7 @@ fun StudioScreen(
         } else {
             latestPlayheadMs.coerceIn(0L, initialTotal)
         }
-        if (initialLoop == null && clockMs >= initialTotal - 40L) {
+        if (initialLoop == null && (clockMs >= initialTotal - 100L || exoPlayer.playbackState == Player.STATE_ENDED)) {
             clockMs = 0L
             latestOnUpdatePlayhead(0L)
             seekV1ToTimelineMs(0L)
@@ -885,20 +915,16 @@ fun StudioScreen(
         var prevFrameNanos = 0L
         var stallAccumMs = 0L
         var stallCount = 0
+        var healthyAccumMs = 0L
 
-        fun stopAtTotalDuration(durTotal: Long, spList: List<ClipTimelineSpan>) {
+        fun stopAtTotalDuration() {
+            exoPlayer.playWhenReady = false
             exoPlayer.pause()
             audioPlayerA1.pause()
             audioPlayerA2.pause()
-            latestOnUpdatePlayhead(durTotal)
-            val endIdx = findPreviewSpanIndex(spList, durTotal)
-            if (endIdx in spList.indices) {
-                val endSp = spList[endIdx]
-                val spanDur = (endSp.endMs - endSp.startMs).coerceAtLeast(1L)
-                val lastFrameTimelineMs = (spanDur - 25L).coerceAtLeast(0L)
-                seekSettlingUntilNs = System.nanoTime() + 200_000_000L
-                exoPlayer.seekTo(endIdx, timelineToSourceMediaMs(endSp.clip, lastFrameTimelineMs, spanDur))
-            }
+            exoPlayer.setSeekParameters(SeekParameters.EXACT)
+            latestOnUpdatePlayhead(0L)
+            seekV1ToTimelineMs(0L)
             isPlaying = false
         }
 
@@ -911,20 +937,39 @@ fun StudioScreen(
             val durTotal = latestTotalDurationMs.coerceAtLeast(1_000L)
             val loopWin = latestCapcutLoopWindowMs
 
-            // Auto-drop to 360p if sustained frame pacing stalls (>90ms frames >= 6 times in 2s)
+            // Auto-drop to 360p on sustained stalls, and recover to 540p after 3s of >28fps playback
             if (latestPreviewQuality == PreviewQuality.AUTO && exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
-                stallAccumMs += dtMs
-                if (dtMs > 90L) {
-                    stallCount++
-                    if (stallCount >= 6) {
-                        stallCount = 0
+                if (!latestAutoDroppedTo360p) {
+                    healthyAccumMs = 0L
+                    stallAccumMs += dtMs
+                    if (dtMs > 90L) {
+                        stallCount++
+                        if (stallCount >= 6) {
+                            stallCount = 0
+                            stallAccumMs = 0L
+                            latestOnReportFrameDrop()
+                        }
+                    } else if (stallAccumMs > 2_200L) {
                         stallAccumMs = 0L
-                        latestOnReportFrameDrop()
+                        stallCount = 0
                     }
-                } else if (stallAccumMs > 2_200L) {
+                } else {
                     stallAccumMs = 0L
                     stallCount = 0
+                    if (dtMs <= 36L) {
+                        healthyAccumMs += dtMs
+                        if (healthyAccumMs >= 3_000L) {
+                            healthyAccumMs = 0L
+                            latestOnRecoverPreviewQuality()
+                        }
+                    } else if (dtMs > 50L) {
+                        healthyAccumMs = 0L
+                    }
                 }
+            }
+
+            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                exoPlayer.prepare()
             }
 
             val activeIdx = findActiveSpanIndex(spList, clockMs)
@@ -944,7 +989,12 @@ fun StudioScreen(
                         exoPlayer.seekTo(activeIdx, timelineToSourceMediaMs(activeSp.clip, localTimeline, activeSpanDur))
                     }
                 }
+                if (exoPlayer.playbackState == Player.STATE_ENDED && activeIdx == spList.lastIndex && loopWin == null) {
+                    stopAtTotalDuration()
+                    break
+                }
                 if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) {
+                    exoPlayer.playWhenReady = true
                     exoPlayer.play()
                 }
 
@@ -1014,7 +1064,7 @@ fun StudioScreen(
             val reachedEnd = (exoPlayer.playbackState == Player.STATE_ENDED && clockMs >= durTotal - 100L) ||
                 clockMs >= durTotal - 16L
             if (reachedEnd && loopWin == null) {
-                stopAtTotalDuration(durTotal, spList)
+                stopAtTotalDuration()
                 break
             }
             if (clockMs != latestPlayheadMs) {
@@ -1227,6 +1277,7 @@ fun StudioScreen(
                                 useController = false
                                 isClickable = false
                                 isFocusable = false
+                                setKeepContentOnPlayerReset(true)
                                 resizeMode = when (canvasFitMode) {
                                     CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -1769,10 +1820,14 @@ fun StudioScreen(
                             isPlaying = false
                         } else {
                             capcutLoopWindowMs = null
-                            if (playheadMs >= totalDurationMs - 40L) {
+                            if (playheadMs >= totalDurationMs - 100L || exoPlayer.playbackState == Player.STATE_ENDED) {
                                 onUpdatePlayhead(0L)
                                 seekV1ToTimelineMs(0L)
                             }
+                            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                                exoPlayer.prepare()
+                            }
+                            exoPlayer.playWhenReady = true
                             isPlaying = true
                         }
                     }
@@ -1875,6 +1930,8 @@ fun StudioScreen(
             overlays = snapshot.overlays,
             audioTracks = snapshot.audioTracks,
             textTracks = snapshot.textTracks,
+            ccTracks = snapshot.ccTracks,
+            ccEnabled = snapshot.ccEnabled,
             trackConfigs = trackConfigs,
             videoTrackCount = videoTrackCount,
             filmstrip = filmstrip,
@@ -1888,6 +1945,7 @@ fun StudioScreen(
             selectedEffectId = selectedEffectId,
             selectedTextId = selectedTextId,
             selectedAudioId = selectedAudioId,
+            selectedCcTrackId = selectedCcTrackId,
             selectedKeyframeId = selectedKeyframeId,
             selectedVolumeKeyframeId = selectedVolumeKeyframeId,
             onUpdatePlayhead = { ms ->
@@ -1917,11 +1975,13 @@ fun StudioScreen(
             onMoveText = onMoveText,
             onMoveAudio = onMoveAudio,
             onMoveAudioToSlot = onMoveAudioToSlot,
+            onMoveCcTrack = onMoveCcTrack,
             onTrimClipEdge = onTrimClipEdge,
             onTrimOverlayEdge = onTrimOverlayEdge,
             onTrimEffectEdge = onTrimEffectEdge,
             onTrimTextEdge = onTrimTextEdge,
             onTrimAudioEdge = onTrimAudioEdge,
+            onTrimCcTrackEdge = onTrimCcTrackEdge,
             onToggleMuteClip = onToggleMuteClip,
             onOpenTransition = { afterId ->
                 editingTransitionAfterId = afterId
@@ -1941,6 +2001,9 @@ fun StudioScreen(
             onSelectEffect = onSelectEffectLayer,
             onSelectText = onSelectText,
             onSelectAudio = onSelectAudio,
+            onSelectCcTrack = onSelectCcTrack,
+            onInspectCcTrack = { id -> inspectedCcTrackId = id },
+            onToggleCcTrackEnabled = onToggleCcTrackEnabled,
             editorLayoutMode = snapshot.editorLayoutMode,
             magneticSnapping = snapshot.magneticSnapping,
             modifier = Modifier.weight(0.54f),
@@ -2132,6 +2195,23 @@ fun StudioScreen(
         }
         } // end Workspace Row
     } // end main Column
+
+    val inspectedCcTrack = inspectedCcTrackId?.let { id ->
+        snapshot.ccTracks.firstOrNull { it.id == id }
+    }
+    if (inspectedCcTrack != null) {
+        CcTrackInspectorDialog(
+            track = inspectedCcTrack,
+            onDismiss = { inspectedCcTrackId = null },
+            onToggleTrackEnabled = { onToggleCcTrackEnabled(inspectedCcTrack.id) },
+            onIntensityChange = { intensity -> onUpdateCcTrackIntensity(inspectedCcTrack.id, intensity, false) },
+            onToggleLayerEnabled = { layerId -> onToggleCcLayerEnabled(inspectedCcTrack.id, layerId) },
+            onDeleteTrack = {
+                onDeleteCcTrack(inspectedCcTrack.id)
+                inspectedCcTrackId = null
+            },
+        )
+    }
 
     StudioModalHost(
         layoutGlitchNonce = layoutGlitchNonce,
@@ -3142,6 +3222,8 @@ private fun UpperVideoTrackPreviewLayer(
             capcutGhostWindows = upperGhostWindows,
             bypass = bypassEffects,
             timelineOffsetMs = currentUpperOffsetMs,
+            ccEnabled = snapshot.ccEnabled,
+            ccTracks = snapshot.ccTracks,
         )
     }
 
@@ -3216,6 +3298,7 @@ private fun UpperVideoTrackPreviewLayer(
         proxyFps,
         bypassEffects,
         snapshot.ccEnabled,
+        snapshot.ccTracks,
         upperChainSignature,
         fallbackClip.ccPreset,
         fallbackClip.ccIntensity,
@@ -3251,6 +3334,8 @@ private fun UpperVideoTrackPreviewLayer(
             bones = snapshot.bones,
             targetHeight = proxyHeight,
             targetFps = proxyFps,
+            ccTracks = snapshot.ccTracks,
+            ccEnabled = snapshot.ccEnabled,
         )
         upperPlayer.setVideoEffects(fx)
     }
@@ -3438,6 +3523,7 @@ private fun UpperVideoTrackPreviewLayer(
                         useController = false
                         isClickable = false
                         isFocusable = false
+                        setKeepContentOnPlayerReset(true)
                         resizeMode = when (canvasFitMode) {
                             CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                             CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM

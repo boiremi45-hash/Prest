@@ -147,4 +147,121 @@ class XmlCcParserTest {
         assertEquals("CC Two", parsed[1].name)
         assertEquals("My CCs", parsed[0].folderName)
     }
+
+    @Test
+    fun parses17StackedNamedLayersWithoutDroppingDuplicateNamesOrEffects() {
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="utf-8"?><scene title="hsn ae cc by toobers" version="8">""")
+        for (i in 1..17) {
+            val exp = 0.02f * i
+            sb.append(
+                """
+                <shape id="layer_$i" label="toobers" startTime="0" endTime="2000">
+                  <effect id="com.alightcreative.effects.exposure" locallyApplied="true">
+                    <property name="exposure" type="float" value="$exp" />
+                  </effect>
+                  <effect id="com.alightcreative.effects.saturation" locallyApplied="true">
+                    <property name="saturation" type="float" value="0.05" />
+                  </effect>
+                </shape>
+                """.trimIndent()
+            )
+        }
+        sb.append("</scene>")
+
+        val parsed = XmlCcParser.parseFromBytes("hsn_ae_cc_by_toobers.xml", sb.toString().toByteArray())
+        val layers = parsed.decodeLayers()
+        assertEquals(17, layers.size)
+        assertTrue(layers.all { it.name == "toobers" })
+        assertTrue(layers.all { it.effects.size == 2 })
+
+        // Verify evaluator accumulates across all 17 stacked layers
+        val track = com.example.data.model.CcTrackItem(
+            id = "cc_1",
+            name = parsed.name,
+            startMs = 0L,
+            endMs = 4_000L,
+            intensity = 1.0f,
+            layers = layers,
+            presetSnapshot = parsed,
+        )
+        val evaluated = CcLayerEvaluator.evaluateTracks(listOf(track), null, 1f, 2_000L)
+        assertTrue(evaluated.hasAnyEffect)
+        assertTrue(evaluated.exposure > 0.3f)
+        assertTrue(evaluated.saturation > 10f)
+    }
+
+    @Test
+    fun evaluatesKeyframedXmlCcWithLinearInterpolationAndProportionalDurationScaling() {
+        val xml = """
+            <scene title="Keyframed CC" version="5">
+              <shape id="cc_kf" label="Glow Ramp" startTime="0" endTime="2000">
+                <effect id="com.alightcreative.effects.exposure" locallyApplied="true">
+                  <property name="exposure" type="float">
+                    <kf t="0.0" v="0.0" />
+                    <kf t="1.0" v="1.0" />
+                  </property>
+                </effect>
+                <effect id="com.alightcreative.effects.vignette" locallyApplied="true">
+                  <property name="intensity" type="float">
+                    <kf t="0.0" v="0.1" />
+                    <kf t="1.0" v="0.9" />
+                  </property>
+                </effect>
+              </shape>
+            </scene>
+        """.trimIndent().toByteArray()
+
+        val parsed = XmlCcParser.parseFromBytes("keyframed_cc.xml", xml)
+        val layers = parsed.decodeLayers()
+        assertEquals(1, layers.size)
+
+        // Scaled onto an 8,000ms timeline CC track -> 4,000ms is 50% progress
+        val track = com.example.data.model.CcTrackItem(
+            id = "cc_track_kf",
+            name = parsed.name,
+            startMs = 0L,
+            endMs = 8_000L,
+            intensity = 1.0f,
+            layers = layers,
+            presetSnapshot = parsed,
+        )
+        val startEval = CcLayerEvaluator.evaluateTracks(listOf(track), null, 1f, 0L)
+        val midEval = CcLayerEvaluator.evaluateTracks(listOf(track), null, 1f, 4_000L)
+        val endEval = CcLayerEvaluator.evaluateTracks(listOf(track), null, 1f, 8_000L)
+
+        assertEquals(0.0f, startEval.exposure, 0.02f)
+        assertEquals(0.5f, midEval.exposure, 0.03f)
+        assertEquals(1.0f, endEval.exposure, 0.02f)
+        assertEquals(0.5f, midEval.vignette, 0.03f)
+    }
+
+    @Test
+    fun recordsUnsupportedEffectsSafelyWithoutCrashingOrDroppingValidLayers() {
+        val xml = """
+            <scene title="Mixed Support CC" version="5">
+              <shape id="layer_good" label="Color Grade">
+                <effect id="com.alightcreative.effects.contrast" locallyApplied="true">
+                  <property name="contrast" type="float" value="0.25" />
+                </effect>
+              </shape>
+              <shape id="layer_unknown" label="3D Raymarch">
+                <effect id="com.alightcreative.effects.raymarch_fractal_v9" locallyApplied="true">
+                  <property name="depth" type="float" value="0.8" />
+                </effect>
+              </shape>
+              <shape id="layer_bg" label="Copy BG">
+                <effect id="com.alightcreative.effects.copybackground" locallyApplied="true" />
+              </shape>
+            </scene>
+        """.trimIndent().toByteArray()
+
+        val parsed = XmlCcParser.parseFromBytes("mixed_cc.xml", xml)
+        val layers = parsed.decodeLayers()
+        assertTrue(layers.any { it.name == "Color Grade" })
+        assertTrue(parsed.contrast > 0.2)
+        assertTrue(parsed.unsupportedEffects.any { it.contains("Unsupported effect:", ignoreCase = true) })
+        // CopyBackground pass-through must NOT trigger unsupported warning
+        assertTrue(parsed.unsupportedEffects.none { it.contains("copybackground", ignoreCase = true) })
+    }
 }

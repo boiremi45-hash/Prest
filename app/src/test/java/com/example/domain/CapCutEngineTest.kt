@@ -1047,5 +1047,62 @@ class CapCutEngineTest {
         // Subsequent drain must be empty
         assertEquals(null, tracker.drainWarnings())
     }
+
+    @Test
+    fun layoutGlitchCharset_strictlyMatchesCleanAsciiSymbols() {
+        val allowed = Regex("^[A-Z#@%_]+$")
+        assertTrue(
+            "Glitch charset contains unexpected glyphs: ${com.example.ui.studio.LUNA_GLITCH_CHARSET}",
+            allowed.matches(com.example.ui.studio.LUNA_GLITCH_CHARSET),
+        )
+        assertTrue(com.example.ui.studio.LUNA_GLITCH_CHARSET.contains('#'))
+        assertTrue(com.example.ui.studio.LUNA_GLITCH_CHARSET.contains('%'))
+        assertTrue(!com.example.ui.studio.LUNA_GLITCH_CHARSET.contains('?'))
+    }
+
+    @Test
+    fun ccTrackItem_serializesLayersAndPreservesBackwardCompatibility() {
+        val ccTrack = com.example.data.model.CcTrackItem(
+            id = "cc_item_1",
+            name = "toobers",
+            startMs = 0L,
+            endMs = 4_500L,
+            isEnabled = true,
+            intensity = 0.85f,
+            layers = listOf(
+                com.example.data.model.CcLayerSpec(
+                    id = "l1",
+                    name = "toobers",
+                    effects = listOf(
+                        com.example.data.model.CcLayerEffectSpec(
+                            effectId = "exp_1",
+                            effectType = "exposure",
+                            displayName = "Exposure",
+                            scalarValues = mapOf("exposure" to 0.35f),
+                        )
+                    ),
+                )
+            ),
+            syncedToTimelineEnd = true,
+        )
+        val snap = com.example.data.model.TimelineSnapshot(
+            clips = listOf(VideoClipSegment(id = "c1", trimEndMs = 4_500L)),
+            ccTracks = listOf(ccTrack),
+            ccEnabled = true,
+        )
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val encoded = json.encodeToString(com.example.data.model.TimelineSnapshot.serializer(), snap)
+        val decoded = json.decodeFromString(com.example.data.model.TimelineSnapshot.serializer(), encoded)
+        assertEquals(1, decoded.ccTracks.size)
+        assertEquals("toobers", decoded.ccTracks[0].name)
+        assertEquals(0.85f, decoded.ccTracks[0].intensity, 0.001f)
+        assertEquals(1, decoded.ccTracks[0].layers.size)
+        assertTrue(decoded.ccTracks[0].syncedToTimelineEnd)
+
+        // Legacy snapshot JSON without ccTracks field deserializes safely
+        val legacyJson = """{"clips":[{"id":"legacy_1","trimEndMs":2000}],"ccEnabled":true}"""
+        val legacyDecoded = json.decodeFromString(com.example.data.model.TimelineSnapshot.serializer(), legacyJson)
+        assertTrue(legacyDecoded.ccTracks.isEmpty())
+    }
 }
 

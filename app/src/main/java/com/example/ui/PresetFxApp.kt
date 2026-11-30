@@ -558,6 +558,14 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onSetPreviewQuality: (com.example.data.model.PreviewQuality) -> Unit = viewModel::setPreviewQuality
     val onCyclePreviewQuality: () -> Unit = viewModel::cyclePreviewQuality
     val onReportPreviewFrameDrop: () -> Unit = viewModel::reportPreviewFrameDrop
+    val onRecoverPreviewQuality: () -> Unit = viewModel::recoverPreviewQuality
+    val onSelectCcTrack: (String?) -> Unit = viewModel::selectCcTrack
+    val onToggleCcTrackEnabled: (String) -> Unit = viewModel::toggleCcTrackEnabled
+    val onToggleCcLayerEnabled: (String, String) -> Unit = viewModel::toggleCcLayerEnabled
+    val onUpdateCcTrackIntensity: (String, Float, Boolean) -> Unit = viewModel::updateCcTrackIntensity
+    val onMoveCcTrack: (String, Long) -> Unit = viewModel::moveCcTrack
+    val onTrimCcTrackEdge: (String, Boolean, Long) -> Unit = viewModel::trimCcTrackEdge
+    val onDeleteCcTrack: (String) -> Unit = viewModel::deleteCcTrack
 }
 
 @OptIn(UnstableApi::class)
@@ -590,6 +598,7 @@ private fun EditorRouteHost(
     val selectedEffectId by viewModel.selectedEffectId.collectAsStateWithLifecycle()
     val selectedTextId by viewModel.selectedTextId.collectAsStateWithLifecycle()
     val selectedAudioId by viewModel.selectedAudioId.collectAsStateWithLifecycle()
+    val selectedCcTrackId by viewModel.selectedCcTrackId.collectAsStateWithLifecycle()
     val keyframeModeEnabled by viewModel.keyframeModeEnabled.collectAsStateWithLifecycle()
     val selectedKeyframeId by viewModel.selectedKeyframeId.collectAsStateWithLifecycle()
     val selectedVolumeKeyframeId by viewModel.selectedVolumeKeyframeId.collectAsStateWithLifecycle()
@@ -892,7 +901,16 @@ private fun EditorRouteHost(
         isProxyCaching = isProxyCaching,
         onChangePreviewQuality = bindings.onSetPreviewQuality,
         onReportPreviewFrameDrop = bindings.onReportPreviewFrameDrop,
+        onRecoverPreviewQuality = bindings.onRecoverPreviewQuality,
         onScheduleProxyCacheRefresh = { viewModel.scheduleProxyCacheRefresh(context) },
+        selectedCcTrackId = selectedCcTrackId,
+        onSelectCcTrack = bindings.onSelectCcTrack,
+        onToggleCcTrackEnabled = bindings.onToggleCcTrackEnabled,
+        onToggleCcLayerEnabled = bindings.onToggleCcLayerEnabled,
+        onUpdateCcTrackIntensity = bindings.onUpdateCcTrackIntensity,
+        onMoveCcTrack = bindings.onMoveCcTrack,
+        onTrimCcTrackEdge = bindings.onTrimCcTrackEdge,
+        onDeleteCcTrack = bindings.onDeleteCcTrack,
     )
 }
 

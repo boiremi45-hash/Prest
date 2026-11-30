@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.data.model.AudioTrackItem
+import com.example.data.model.CcTrackItem
 import com.example.data.model.ClipTimelineSpan
 import com.example.data.model.OverlayTrackItem
 import com.example.data.model.SmoothReverseRole
@@ -148,6 +151,8 @@ fun CapCutTimelineArea(
     overlays: List<OverlayTrackItem>,
     audioTracks: List<AudioTrackItem>,
     textTracks: List<TextTrackItem>,
+    ccTracks: List<CcTrackItem> = emptyList(),
+    ccEnabled: Boolean = true,
     trackConfigs: List<TimelineTrackConfig>,
     videoTrackCount: Int,
     filmstrip: List<ImageBitmap>,
@@ -161,6 +166,7 @@ fun CapCutTimelineArea(
     selectedEffectId: String?,
     selectedTextId: String?,
     selectedAudioId: String?,
+    selectedCcTrackId: String? = null,
     selectedKeyframeId: String?,
     selectedVolumeKeyframeId: String?,
     onUpdatePlayhead: (Long) -> Unit,
@@ -180,11 +186,13 @@ fun CapCutTimelineArea(
     onMoveText: (textId: String, deltaMs: Long) -> Unit,
     onMoveAudio: (audioId: String, deltaMs: Long) -> Unit,
     onMoveAudioToSlot: (audioId: String, targetTrackIndex: Int) -> Unit,
+    onMoveCcTrack: (ccTrackId: String, deltaMs: Long) -> Unit = { _, _ -> },
     onTrimClipEdge: (clipId: String, isStart: Boolean, deltaTimelineMs: Long) -> Unit,
     onTrimOverlayEdge: (overlayId: String, isStart: Boolean, deltaMs: Long) -> Unit,
     onTrimEffectEdge: (effectId: String, isStart: Boolean, deltaMs: Long) -> Unit,
     onTrimTextEdge: (textId: String, isStart: Boolean, deltaMs: Long) -> Unit,
     onTrimAudioEdge: (audioId: String, isStart: Boolean, deltaMs: Long) -> Unit,
+    onTrimCcTrackEdge: (ccTrackId: String, isStart: Boolean, deltaMs: Long) -> Unit = { _, _, _ -> },
     onToggleMuteClip: (String) -> Unit,
     onOpenTransition: (afterClipId: String) -> Unit,
     onAddClipClick: () -> Unit,
@@ -201,6 +209,9 @@ fun CapCutTimelineArea(
     onSelectEffect: (String?) -> Unit,
     onSelectText: (String?) -> Unit,
     onSelectAudio: (String?) -> Unit,
+    onSelectCcTrack: (String?) -> Unit = {},
+    onInspectCcTrack: (String) -> Unit = {},
+    onToggleCcTrackEnabled: (String) -> Unit = {},
     editorLayoutMode: com.example.data.model.EditorLayoutMode = com.example.data.model.EditorLayoutMode.LUNA_CUT,
     magneticSnapping: Boolean = true,
     modifier: Modifier = Modifier,
@@ -222,6 +233,7 @@ fun CapCutTimelineArea(
             ?: TimelineTrackConfig("track_text_0", TimelineTrackKind.TEXT, 0, "TEXT", "Text / Sticker", heightDp = 38f)
     }
     val textLanes = remember(textTracks) { assignTrackLanes(textTracks, { it.startMs }, { it.endMs }) }
+    val ccLanes = remember(ccTracks) { assignTrackLanes(ccTracks, { it.startMs }, { it.endMs }) }
     val overlayLanes = remember(overlays) { assignTrackLanes(overlays, { it.startMs }, { it.endMs }) }
     val effectLanes = remember(effectLayers) { assignTrackLanes(effectLayers, { it.startMs }, { it.endMs }) }
 
@@ -273,6 +285,7 @@ fun CapCutTimelineArea(
         val timelineWidthDp = with(density) { timelineWidthPx.toDp() }
         val maxExtraEndMs = maxOf(
             totalDurationMs,
+            ccTracks.maxOfOrNull { it.endMs } ?: 0L,
             overlays.maxOfOrNull { it.endMs } ?: 0L,
             effectLayers.maxOfOrNull { it.endMs } ?: 0L,
             textTracks.maxOfOrNull { it.endMs } ?: 0L,
@@ -391,6 +404,46 @@ fun CapCutTimelineArea(
                     )
                 }
 
+                // CC Track header cells (rendered right on top of Video tracks)
+                ccLanes.forEachIndexed { idx, laneItems ->
+                    key("hdr_cc_$idx") {
+                        val firstTrack = laneItems.firstOrNull()
+                        val anyVisible = laneItems.any { it.isEnabled } && ccEnabled
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(34.dp)
+                                .background(ObsidianSurface)
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (idx == 0) "CC" else "CC${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = if (anyVisible) CyberCyan else TextSecondary,
+                            )
+                            if (firstTrack != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { onToggleCcTrackEnabled(firstTrack.id) }
+                                        .testTag("cc_header_eye_$idx"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (anyVisible) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                        contentDescription = if (anyVisible) "Hide CC track" else "Show CC track",
+                                        tint = if (anyVisible) CyberCyan else TextSecondary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // VIDEO tracks headers (V3 -> V2 -> V1)
                 videoTrackEntries.forEach { (trackIdx, cfg, lanes) ->
                     key(cfg.id) {
@@ -474,6 +527,7 @@ fun CapCutTimelineArea(
                     modifier = Modifier
                         .horizontalScroll(hScrollState)
                         .width(scrollableWidthDp)
+                        .graphicsLayer { clip = true }
                         .clipToBounds()
                         .padding(bottom = 10.dp),
                 ) {
@@ -606,6 +660,46 @@ fun CapCutTimelineArea(
                                     .fillMaxWidth()
                                     .height(0.5.dp)
                                     .background(OutlineSubtle.copy(alpha = 0.4f)),
+                            )
+                        }
+                    }
+
+                    // 2b. CC LAYER TRACKS (Stacked on top of V1/V2/V3)
+                    ccLanes.forEachIndexed { laneIdx, laneItems ->
+                        key("cc_lane_$laneIdx") {
+                            TimelineTrackLaneRow(
+                                items = laneItems,
+                                itemId = { it.id },
+                                startMsOf = { it.startMs },
+                                endMsOf = { it.endMs },
+                                labelOf = { track ->
+                                    val count = track.layers.ifEmpty { track.presetSnapshot.resolvedLayers() }.size
+                                    val suffix = if (count > 1) " • $count layers" else " • 1 layer"
+                                    val hiddenTag = if (!track.isEnabled || !ccEnabled) " (Hidden)" else ""
+                                    "${track.name}$suffix$hiddenTag"
+                                },
+                                pxPerSec = pxPerSec,
+                                baseOffsetPx = halfViewportPx,
+                                scrollableWidthDp = scrollableWidthDp,
+                                rowHeightDp = 34.dp,
+                                containerColor = if (laneItems.any { it.isEnabled } && ccEnabled) {
+                                    Color(0xFF0284C7).copy(alpha = 0.92f)
+                                } else {
+                                    ObsidianSurfaceHigh.copy(alpha = 0.65f)
+                                },
+                                contentColor = Color.White,
+                                icon = Icons.Filled.Palette,
+                                selectedId = selectedCcTrackId,
+                                isLocked = false,
+                                rowTagPrefix = "timeline_cc_${laneIdx}",
+                                onSelectToggle = { id ->
+                                    onSelectCcTrack(id)
+                                    onInspectCcTrack(id)
+                                },
+                                onSelectForce = { id -> onSelectCcTrack(id) },
+                                onCommitHistory = onCommitHistory,
+                                onMoveDeltaMs = onMoveCcTrack,
+                                onTrimDeltaMs = onTrimCcTrackEdge,
                             )
                         }
                     }

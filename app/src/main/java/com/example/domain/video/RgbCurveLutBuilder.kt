@@ -104,6 +104,53 @@ object RgbCurveLutBuilder {
         )
     }
 
+    fun mergeCcTracksIntoAdjust(
+        adjust: AdjustSettings,
+        ccTracks: List<com.example.data.model.CcTrackItem>,
+        fallbackCc: CcPreset?,
+        fallbackIntensity: Float,
+    ): AdjustSettings {
+        val activeTracks = ccTracks.filter { it.isEnabled && it.intensity > 0.01f }
+        if (activeTracks.isEmpty()) {
+            return mergeCcIntoAdjust(adjust, fallbackCc, fallbackIntensity)
+        }
+        val (mergedTrackCurves, mergedTrackHsl) = com.example.domain.cc.CcLayerEvaluator.mergeCurvesAndHsl(
+            ccTracks = activeTracks,
+            fallbackPreset = fallbackCc,
+        )
+        val mergedHsl = adjust.hsl.toMutableMap()
+        mergedTrackHsl.forEach { (band, ccVal) ->
+            val cur = mergedHsl[band] ?: HslBandValue()
+            mergedHsl[band] = HslBandValue(
+                hue = (cur.hue + ccVal.hue).coerceIn(-50f, 50f),
+                saturation = (cur.saturation + ccVal.saturation).coerceIn(-50f, 50f),
+                lightness = (cur.lightness + ccVal.lightness).coerceIn(-50f, 50f),
+            )
+        }
+        val mergedCurves = if (mergedTrackCurves != null && !mergedTrackCurves.isIdentity()) {
+            fun blendChannel(basePts: List<CurvePoint>, ccPts: List<CurvePoint>): List<CurvePoint> {
+                val samples = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+                return samples.map { x ->
+                    val baseY = evaluateCurve(basePts, x)
+                    val ccY = evaluateCurve(ccPts, x)
+                    CurvePoint(x, (baseY + (ccY - x)).coerceIn(0f, 1f))
+                }
+            }
+            RgbCurvesSpec(
+                white = blendChannel(adjust.rgbCurves.white, mergedTrackCurves.white),
+                red = blendChannel(adjust.rgbCurves.red, mergedTrackCurves.red),
+                green = blendChannel(adjust.rgbCurves.green, mergedTrackCurves.green),
+                blue = blendChannel(adjust.rgbCurves.blue, mergedTrackCurves.blue),
+            )
+        } else {
+            adjust.rgbCurves
+        }
+        return adjust.copy(
+            hsl = mergedHsl,
+            rgbCurves = mergedCurves,
+        )
+    }
+
     fun buildCombinedLut(
         adjust: AdjustSettings,
         baseCube: Array<Array<IntArray>>? = null,

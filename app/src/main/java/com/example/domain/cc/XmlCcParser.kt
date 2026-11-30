@@ -1,5 +1,8 @@
 package com.example.domain.cc
 
+import com.example.data.model.CcEffectKeyframe
+import com.example.data.model.CcLayerEffectSpec
+import com.example.data.model.CcLayerSpec
 import com.example.data.model.CcPreset
 import com.example.data.model.CurvePoint
 import com.example.data.model.HslBandValue
@@ -10,16 +13,11 @@ import com.example.data.model.PresetNormalizedKeyframe
 import com.example.data.model.RgbCurvesSpec
 import com.example.domain.lut.CubeLutParser
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.w3c.dom.Document
 import org.w3c.dom.Element
@@ -42,9 +40,12 @@ import kotlin.math.abs
 /**
  * Pure JVM + Android XML CC parser & serializer.
  * Supports:
- * - Layered mobile motion XML presets (.xml, .cc, .xml.cc): Color (brightness, contrast, saturation,
- *   temperature, tint, exposure, highlights, shadows), Curves (RGB, R, G, B), HSL bands, Shake / Transform
- *   keyframes (posX, posY, scale, rotation), Blur, Glow, Vignette, Grain, Speed. Unknown tags are skipped.
+ * - Multi-layer mobile motion XML presets (.xml, .cc, .xml.cc): preserves EVERY layer and EVERY
+ *   effect + animated keyframe (Exposure, Brightness, Contrast, Saturation, Hue Shift, Temperature,
+ *   Tint, Highlights, Shadows, Whites, Blacks, Gamma, Vibrance, Sharpen, Vignette, Glow, Blur,
+ *   Grain, Chromatic Aberration, Gradient/Colorize, Curves, HSL, Shake/Transform, Speed).
+ * - Unknown / unsupported effects are safely skipped and reported in [CcPreset.unsupportedEffects]
+ *   without breaking any remaining layers or effects.
  * - LUNA native XML CC descriptors (`serializeToXmlCc` lossless round-trip).
  * - .cube 3D LUTs via [CubeLutParser].
  * - .zip bundles containing multiple .xml / .cc / .xml.cc / .cube / .json presets (with Zip-Slip protection).
@@ -89,6 +90,8 @@ object XmlCcParser {
         val curvesJson: String = "",
         val hslJson: String = "",
         val keyframesJson: String = "",
+        val layersJson: String = "",
+        val unsupportedEffects: List<String> = emptyList(),
         val lutSize: Int = 0,
         val lutData: String = "",
     )
@@ -181,7 +184,6 @@ object XmlCcParser {
         val root = doc.documentElement ?: return emptyList()
         val rootTag = root.tagName.lowercase(Locale.US)
 
-        // LUNA <cc_pack> or <presets> container with multiple <cc> or <preset>
         if (rootTag == "cc_pack" || rootTag == "presets" || rootTag == "ccs") {
             val children = childElements(root).filter {
                 val t = it.tagName.lowercase(Locale.US)
@@ -195,12 +197,33 @@ object XmlCcParser {
             }
         }
 
-        // Handle PortableCcPayload XML-wrapped JSON if present
-        if (rootTag == "cc" && root.getAttribute("format").equals("luna_xml_cc_v1", ignoreCase = true)) {
-            return listOf(parseXmlElementPreset(fileName, root, rawSnippet = xmlText.take(360)))
-        }
-
         return listOf(parseXmlElementPreset(fileName, root, rawSnippet = xmlText.take(360)))
+    }
+
+    private class LayerBuilder(
+        val id: String,
+        val name: String,
+        val isEnabled: Boolean = true,
+        val blendMode: String = "normal",
+        val opacity: Float = 1f,
+        val start01: Float = 0f,
+        val end01: Float = 1f,
+        val durationMsHint: Float = 0f,
+    ) {
+        val effects = mutableListOf<CcLayerEffectSpec>()
+        val unsupported = linkedSetOf<String>()
+        fun hasContent(): Boolean = effects.isNotEmpty() || unsupported.isNotEmpty()
+        fun build(): CcLayerSpec = CcLayerSpec(
+            id = id,
+            name = name,
+            isEnabled = isEnabled,
+            blendMode = blendMode,
+            opacity = opacity,
+            start01 = start01,
+            end01 = end01,
+            effects = effects.toList(),
+            unsupportedEffects = unsupported.toList(),
+        )
     }
 
     private fun parseXmlElementPreset(
@@ -209,16 +232,21 @@ object XmlCcParser {
         rawSnippet: String,
     ): CcPreset {
         val defaultName = cleanDisplayName(fileName)
+        val isLunaNativeFormat = root.getAttribute("format").equals("luna_xml_cc_v1", ignoreCase = true)
         var name = attrAny(root, "name", "title", "presetName", "label")?.ifBlank { null }
             ?: childTextAny(root, "name", "title")?.ifBlank { null }
             ?: defaultName
-        var category = attrAny(root, "category")?.ifBlank { null } ?: ""
-        var description = attrAny(root, "description", "desc")?.ifBlank { null }
+        val category = attrAny(root, "category")?.ifBlank { null } ?: ""
+        val description = attrAny(root, "description", "desc")?.ifBlank { null }
             ?: childTextAny(root, "description")?.ifBlank { null }
             ?: ""
         val ccVersion = attrAny(root, "ccVersion", "version")?.ifBlank { null } ?: "LUNA XML CC v1"
         var folderName = attrAny(root, "folder", "folderName")?.ifBlank { null } ?: "My CCs"
         if (folderName.equals("General", ignoreCase = true)) folderName = "My CCs"
+
+        val sceneDurationMs = (readDoubleAttrOrChild(root, "totalTime", "duration", "endTime", "dur") ?: 0.0)
+            .toFloat()
+            .coerceAtLeast(0f)
 
         var brightness = readDoubleAttrOrChild(root, "brightness", "bright", "luma") ?: 0.0
         var exposure = readDoubleAttrOrChild(root, "exposure", "exp", "ev") ?: 0.0
@@ -237,22 +265,20 @@ object XmlCcParser {
         var shakeIntensity = readDoubleAttrOrChild(root, "shakeIntensity", "shake", "shakeStrength", "amplitude") ?: 0.0
         var speedMultiplier = readDoubleAttrOrChild(root, "speedMultiplier", "speed") ?: 1.0
         var rotationDegrees = readDoubleAttrOrChild(root, "rotationDegrees", "rotation", "rotate", "angle") ?: 0.0
-        var letterboxRatio = readDoubleAttrOrChild(root, "letterboxRatio", "letterbox", "cinemaBars") ?: 0.0
-        var colorTintHex = attrAny(root, "colorTintHex", "tintColor", "color")?.takeIf { it.startsWith("#") } ?: "#000000"
-        var lutSize = attrAny(root, "lutSize")?.toIntOrNull() ?: 0
-        var lutData = attrAny(root, "lutData").orEmpty()
+        val letterboxRatio = readDoubleAttrOrChild(root, "letterboxRatio", "letterbox", "cinemaBars") ?: 0.0
+        val colorTintHex = attrAny(root, "colorTintHex", "tintColor", "color")?.takeIf { it.startsWith("#") } ?: "#000000"
+        val lutSize = attrAny(root, "lutSize")?.toIntOrNull() ?: 0
+        val lutData = attrAny(root, "lutData").orEmpty()
 
-        // Normalize contrast=1.x or saturation=1.x style (when > 1.0 and small, e.g., 1.25 -> +0.25)
-        // Only apply 1.0-centered heuristic when raw tag explicitly passed positive 1.05..2.5 contrast without negative scale
-        if (root.hasAttribute("contrast") && !root.hasAttribute("ccVersion")) {
+        if (root.hasAttribute("contrast") && !root.hasAttribute("ccVersion") && !isLunaNativeFormat) {
             val rawC = root.getAttribute("contrast").toDoubleOrNull()
-            if (rawC != null && rawC > 0.99 && rawC <= 2.5 && !root.getAttribute("format").equals("luna_xml_cc_v1", true)) {
+            if (rawC != null && rawC > 0.99 && rawC <= 2.5) {
                 contrast = (rawC - 1.0).coerceIn(-1.0, 1.0)
             }
         }
-        if (root.hasAttribute("saturation") && !root.hasAttribute("ccVersion")) {
+        if (root.hasAttribute("saturation") && !root.hasAttribute("ccVersion") && !isLunaNativeFormat) {
             val rawS = root.getAttribute("saturation").toDoubleOrNull()
-            if (rawS != null && rawS in 0.5..2.5 && abs(rawS - 1.0) < 0.99 && !root.getAttribute("format").equals("luna_xml_cc_v1", true)) {
+            if (rawS != null && rawS in 0.5..2.5 && abs(rawS - 1.0) < 0.99) {
                 saturation = ((rawS - 1.0) * 100.0).coerceIn(-100.0, 100.0)
             }
         }
@@ -272,109 +298,357 @@ object XmlCcParser {
         if (!rawKfsJson.isNullOrBlank()) {
             keyframes += PresetKeyframeStretchHelper.decode(rawKfsJson)
         }
+        val storedLayers = CcPreset.decodeLayers(
+            attrAny(root, "layersJson") ?: childTextAny(root, "layersJson").orEmpty(),
+        )
+        val storedUnsupported = (attrAny(root, "unsupportedEffects") ?: childTextAny(root, "unsupportedEffects"))
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
 
-        // Accumulate shake/transform keyframe values across nested elements
         val posXKfs = mutableListOf<Pair<Float, Float>>()
         val posYKfs = mutableListOf<Pair<Float, Float>>()
         val scaleKfs = mutableListOf<Pair<Float, Float>>()
         val rotKfs = mutableListOf<Pair<Float, Float>>()
         var maxKfTimeMs = 0f
 
+        val parsedLayers = mutableListOf<LayerBuilder>()
+        val unsupportedAll = linkedSetOf<String>().apply { addAll(storedUnsupported) }
+
         fun recordKfTime(tRaw: Float) {
             if (tRaw > maxKfTimeMs) maxKfTimeMs = tRaw
         }
 
-        // Walk all elements recursively and safely skip unknown tags
-        fun walkElement(el: Element, contextEffectId: String = "") {
+        fun ensureFallbackLayer(): LayerBuilder {
+            return parsedLayers.firstOrNull() ?: LayerBuilder(
+                id = "layer_0",
+                name = name.ifBlank { "CC Layer 1" },
+                durationMsHint = sceneDurationMs,
+            ).also { parsedLayers += it }
+        }
+
+        fun newLayerFromElement(el: Element): LayerBuilder {
+            val idx = parsedLayers.size
+            val layerLabel = attrAny(el, "label", "name", "title")
+                ?.trim()
+                ?.ifBlank { null }
+                ?: "CC Layer ${idx + 1}"
+            val hidden = attrAny(el, "hidden", "isHidden")?.equals("true", true) == true
+            val enabledAttr = attrAny(el, "enabled", "isEnabled")?.let { !it.equals("false", true) } ?: true
+            val blending = attrAny(el, "blending", "blendMode", "blend")?.ifBlank { null } ?: "normal"
+            val opacity = (attrAny(el, "opacity", "alpha")?.toFloatOrNull() ?: 1f).let {
+                if (it > 1.5f) (it / 100f) else it
+            }.coerceIn(0f, 1f)
+            val startRaw = attrAny(el, "startTime", "start", "inPoint")?.toFloatOrNull() ?: 0f
+            val endRaw = attrAny(el, "endTime", "end", "outPoint")?.toFloatOrNull() ?: sceneDurationMs
+            val durHint = if (endRaw > startRaw) (endRaw - startRaw) else sceneDurationMs
+            val (s01, e01) = if (sceneDurationMs > 10f && endRaw > startRaw && endRaw <= sceneDurationMs * 1.1f) {
+                val s = (startRaw / sceneDurationMs).coerceIn(0f, 0.99f)
+                val e = (endRaw / sceneDurationMs).coerceIn(s + 0.01f, 1f)
+                s to e
+            } else {
+                0f to 1f
+            }
+            return LayerBuilder(
+                id = "layer_$idx",
+                name = layerLabel,
+                isEnabled = !hidden && enabledAttr,
+                blendMode = blending,
+                opacity = opacity,
+                start01 = s01,
+                end01 = e01,
+                durationMsHint = durHint,
+            )
+        }
+
+        fun walkElement(el: Element, currentLayer: LayerBuilder?, contextEffectId: String = "") {
             val tag = el.tagName.lowercase(Locale.US)
             val curEffectId = attrAny(el, "id", "type", "name")?.lowercase(Locale.US) ?: contextEffectId
 
             when (tag) {
-                "scene", "shape", "media", "layer", "node", "cc", "preset" -> {
+                "scene", "cc", "preset" -> {
                     val maybeTitle = attrAny(el, "title", "label", "name")
-                    if (name == defaultName && !maybeTitle.isNullOrBlank() && tag != "layer") {
+                    if (name == defaultName && !maybeTitle.isNullOrBlank()) {
                         name = maybeTitle
                     }
                     attrAny(el, "speed")?.toDoubleOrNull()?.let { speedMultiplier = it }
+                    val topLayer = currentLayer ?: LayerBuilder(
+                        id = "layer_${parsedLayers.size}",
+                        name = maybeTitle?.ifBlank { null } ?: "CC Layer 1",
+                        durationMsHint = sceneDurationMs,
+                    )
+                    val hadBefore = topLayer.hasContent()
+                    for (child in childElements(el)) {
+                        walkElement(child, topLayer, curEffectId)
+                    }
+                    if (!hadBefore && topLayer.hasContent() && !parsedLayers.contains(topLayer)) {
+                        // Place root-level effects only if not already added inside nested layers
+                        parsedLayers.add(0, topLayer)
+                    }
+                    return
+                }
+
+                "shape", "layer", "nullobj", "embedscene", "media", "node" -> {
+                    // Only treat media/node/shape/layer/nullobj as a distinct adjustment layer
+                    val layer = newLayerFromElement(el)
+                    attrAny(el, "speed")?.toDoubleOrNull()?.let { speedMultiplier = it }
+                    for (child in childElements(el)) {
+                        walkElement(child, layer, curEffectId)
+                    }
+                    if (layer.hasContent()) {
+                        parsedLayers += layer
+                    }
+                    return
                 }
 
                 "color", "coloradjust", "colorgrade", "color_grade", "grade", "colortune" -> {
                     modules += "Color Grade"
-                    readDoubleAttrOrChild(el, "brightness", "bright")?.let { brightness += it }
-                    readDoubleAttrOrChild(el, "exposure", "exp", "ev")?.let { exposure += it }
-                    readDoubleAttrOrChild(el, "contrast", "con")?.let { contrast += normalizeContrastDelta(it) }
-                    readDoubleAttrOrChild(el, "saturation", "sat")?.let { saturation += normalizeSaturationDelta(it) }
-                    readDoubleAttrOrChild(el, "hue", "hueShift")?.let { hueShift += it }
-                    readDoubleAttrOrChild(el, "temperature", "temp", "warmth")?.let { temperature += it }
-                    readDoubleAttrOrChild(el, "tint", "greenMagenta")?.let { tint += it }
-                    readDoubleAttrOrChild(el, "highlights", "highlight")?.let { highlights += it }
-                    readDoubleAttrOrChild(el, "shadows", "shadow")?.let { shadows += it }
+                    val scalars = linkedMapOf<String, Float>()
+                    readDoubleAttrOrChild(el, "brightness", "bright")?.let {
+                        val v = normalizeSignedUnit(it)
+                        brightness += v
+                        scalars["brightness"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "exposure", "exp", "ev")?.let {
+                        exposure += it
+                        scalars["exposure"] = it.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "contrast", "con")?.let {
+                        val v = if (isLunaNativeFormat) it.coerceIn(-1.0, 1.0) else normalizeContrastDelta(it)
+                        contrast += v
+                        scalars["contrast"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "saturation", "sat")?.let {
+                        val v = if (isLunaNativeFormat) it.coerceIn(-100.0, 100.0) else normalizeSaturationDelta(it, allowUnitFloat = false)
+                        saturation += v
+                        scalars["saturation"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "hue", "hueShift")?.let {
+                        hueShift += it
+                        scalars["hue_shift"] = it.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "temperature", "temp", "warmth")?.let {
+                        val v = normalizeTempDelta(it)
+                        temperature += v
+                        scalars["temperature"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "tint", "greenMagenta")?.let {
+                        val v = normalizeTempDelta(it)
+                        tint += v
+                        scalars["tint"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "highlights", "highlight")?.let {
+                        val v = normalizeSignedUnit(it)
+                        highlights += v
+                        scalars["highlights"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "shadows", "shadow")?.let {
+                        val v = normalizeSignedUnit(it)
+                        shadows += v
+                        scalars["shadows"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "whites", "white")?.let {
+                        scalars["whites"] = normalizeSignedUnit(it).toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "blacks", "black")?.let {
+                        scalars["blacks"] = normalizeSignedUnit(it).toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "gamma")?.let {
+                        scalars["gamma"] = it.toFloat().coerceIn(0.25f, 3.0f)
+                    }
+                    readDoubleAttrOrChild(el, "vibrance", "vib")?.let {
+                        scalars["vibrance"] = normalizeSignedUnit(it).toFloat()
+                    }
+                    if (scalars.isNotEmpty()) {
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = tag,
+                            effectType = "color",
+                            displayName = "Color Grade",
+                            scalarValues = scalars,
+                        )
+                    }
+                    return
+                }
+
+                "optics" -> {
+                    val scalars = linkedMapOf<String, Float>()
+                    readDoubleAttrOrChild(el, "glow")?.let {
+                        val v = normalize01Value(it)
+                        glowIntensity = maxOf(glowIntensity, v)
+                        if (v > 0.001) scalars["glow"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "vignette")?.let {
+                        val v = normalize01Value(it)
+                        vignetteIntensity = maxOf(vignetteIntensity, v)
+                        if (v > 0.001) scalars["vignette"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "grain")?.let {
+                        val v = normalize01Value(it)
+                        grainAmount = maxOf(grainAmount, v)
+                        if (v > 0.001) scalars["grain"] = v.toFloat()
+                    }
+                    readDoubleAttrOrChild(el, "blur")?.let {
+                        val v = normalizeBlurRadius(it)
+                        blurRadius = maxOf(blurRadius, v)
+                        if (v > 0.05) scalars["blur"] = v.toFloat()
+                    }
+                    if (scalars.isNotEmpty()) {
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = "optics",
+                            effectType = "optics",
+                            displayName = "Optics",
+                            scalarValues = scalars,
+                        )
+                    }
+                    return
                 }
 
                 "curves", "curve" -> {
                     modules += "Tone Curves"
+                    val layerCurves = parseCurvesElement(el, RgbCurvesSpec())
                     curves = parseCurvesElement(el, curves)
+                    if (!layerCurves.isIdentity()) {
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = "curves",
+                            effectType = "curves",
+                            displayName = "Tone Curves",
+                            curves = layerCurves,
+                        )
+                    }
+                    return
                 }
 
                 "rgb", "white", "master", "r", "red", "g", "green", "b", "blue" -> {
-                    val channelName = tag
                     val pts = parseCurvePointsFromElement(el)
                     if (pts.size >= 2) {
                         modules += "Tone Curves"
-                        curves = assignCurveChannel(curves, channelName, pts)
+                        curves = assignCurveChannel(curves, tag, pts)
+                        val singleCurve = assignCurveChannel(RgbCurvesSpec(), tag, pts)
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = "curves_$tag",
+                            effectType = "curves",
+                            displayName = "Tone Curves",
+                            curves = singleCurve,
+                        )
                     }
+                    return
                 }
 
                 "hsl" -> {
                     modules += "HSL Mix"
-                    hsl = parseHslElement(el, hsl)
+                    val parsedBandMap = parseHslElement(el, emptyMap())
+                    hsl = hsl + parsedBandMap
+                    if (parsedBandMap.isNotEmpty()) {
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = "hsl",
+                            effectType = "hsl",
+                            displayName = "HSL Mix",
+                            hsl = parsedBandMap,
+                        )
+                    }
+                    return
                 }
 
                 "band", "red_hsl", "orange", "yellow", "green_hsl", "cyan", "blue_hsl", "purple", "magenta" -> {
-                    hsl = parseHslBandElement(el, hsl)
+                    val oneBand = parseHslBandElement(el, emptyMap())
+                    hsl = hsl + oneBand
+                    if (oneBand.isNotEmpty()) {
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = "hsl_band",
+                            effectType = "hsl",
+                            displayName = "HSL Mix",
+                            hsl = oneBand,
+                        )
+                    }
+                    return
                 }
 
                 "blur", "gaussianblur" -> {
                     modules += "Optical Blur"
-                    val r = readDoubleAttrOrChild(el, "radius", "strength", "amount", "value", "v")
-                    if (r != null) blurRadius = maxOf(blurRadius, normalizeBlurRadius(r))
-                    else if (blurRadius == 0.0) blurRadius = 2.0
+                    val r = readDoubleAttrOrChild(el, "radius", "strength", "amount", "value", "v") ?: 2.0
+                    val norm = normalizeBlurRadius(r)
+                    blurRadius = maxOf(blurRadius, norm)
+                    (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                        effectId = "blur",
+                        effectType = "blur",
+                        displayName = "Optical Blur",
+                        scalarValues = mapOf("blur" to norm.toFloat()),
+                    )
+                    return
                 }
 
                 "glow", "halation", "bloom" -> {
                     modules += "Glow"
-                    val g = readDoubleAttrOrChild(el, "intensity", "strength", "amount", "value", "v")
-                    if (g != null) glowIntensity = maxOf(glowIntensity, normalize01Value(g))
-                    else if (glowIntensity == 0.0) glowIntensity = 0.45
+                    val g = readDoubleAttrOrChild(el, "intensity", "strength", "amount", "value", "v") ?: 0.45
+                    val norm = normalize01Value(g)
+                    glowIntensity = maxOf(glowIntensity, norm)
+                    (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                        effectId = "glow",
+                        effectType = "glow",
+                        displayName = "Glow",
+                        scalarValues = mapOf("glow" to norm.toFloat()),
+                    )
+                    return
                 }
 
                 "vignette" -> {
                     modules += "Vignette"
-                    val v = readDoubleAttrOrChild(el, "intensity", "strength", "amount", "value", "v")
-                    if (v != null) vignetteIntensity = maxOf(vignetteIntensity, normalize01Value(v))
-                    else if (vignetteIntensity == 0.0) vignetteIntensity = 0.35
+                    val v = readDoubleAttrOrChild(el, "intensity", "strength", "amount", "value", "v") ?: 0.35
+                    val norm = normalize01Value(v)
+                    vignetteIntensity = maxOf(vignetteIntensity, norm)
+                    (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                        effectId = "vignette",
+                        effectType = "vignette",
+                        displayName = "Vignette",
+                        scalarValues = mapOf("vignette" to norm.toFloat()),
+                    )
+                    return
                 }
 
                 "grain", "filmgrain", "noise" -> {
                     modules += "Film Grain"
-                    val g = readDoubleAttrOrChild(el, "amount", "intensity", "strength", "value", "v")
-                    if (g != null) grainAmount = maxOf(grainAmount, normalize01Value(g))
-                    else if (grainAmount == 0.0) grainAmount = 0.3
+                    val g = readDoubleAttrOrChild(el, "amount", "intensity", "strength", "value", "v") ?: 0.3
+                    val norm = normalize01Value(g)
+                    grainAmount = maxOf(grainAmount, norm)
+                    (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                        effectId = "grain",
+                        effectType = "grain",
+                        displayName = "Film Grain",
+                        scalarValues = mapOf("grain" to norm.toFloat()),
+                    )
+                    return
                 }
 
                 "speed", "time" -> {
                     val s = readDoubleAttrOrChild(el, "multiplier", "speed", "value", "v")
                     if (s != null) speedMultiplier = s
+                    return
                 }
 
                 "shake", "wiggle", "oscillate" -> {
                     modules += "Motion Shake"
                     val amt = readDoubleAttrOrChild(el, "strength", "intensity", "amount", "mag", "magnitude", "amplitude", "value", "v")
-                    if (amt != null) shakeIntensity = maxOf(shakeIntensity, normalize01Value(amt))
-                    else if (shakeIntensity == 0.0) shakeIntensity = 0.45
+                    val normShake = if (amt != null) normalize01Value(amt) else 0.45
+                    if (amt != null || shakeIntensity == 0.0) shakeIntensity = maxOf(shakeIntensity, normShake)
                     val rot = readDoubleAttrOrChild(el, "angle", "rotation", "rotate")
                     if (rot != null && rotationDegrees == 0.0) rotationDegrees = rot
-                    // Check nested <kf> inside <shake>
+                    val zoomP = readDoubleAttrOrChild(el, "zoomPulse")
+                    if (zoomP != null) zoomPulse = maxOf(zoomPulse, normalize01Value(zoomP))
+                    readDoubleAttrOrChild(el, "speed")?.let { speedMultiplier = it }
+
+                    val shakeScalars = mutableMapOf<String, Float>()
+                    if (amt != null || rot == null) shakeScalars["shake"] = normShake.toFloat()
+                    rot?.let { shakeScalars["rotation"] = it.toFloat() }
+                    if (shakeScalars.isNotEmpty()) {
+                        (currentLayer ?: ensureFallbackLayer()).effects += CcLayerEffectSpec(
+                            effectId = "shake",
+                            effectType = "shake",
+                            displayName = "Motion Shake",
+                            scalarValues = shakeScalars,
+                        )
+                    }
+
                     childElements(el).filter { it.tagName.equals("kf", ignoreCase = true) }.forEach { kf ->
                         val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
                         recordKfTime(t)
@@ -383,6 +657,7 @@ object XmlCcParser {
                         attrAny(kf, "scale", "s")?.toFloatOrNull()?.let { scaleKfs += t to normalizeScalePercent(it) }
                         attrAny(kf, "rot", "rotation", "r")?.toFloatOrNull()?.let { rotKfs += t to it }
                     }
+                    return
                 }
 
                 "transform" -> {
@@ -439,63 +714,157 @@ object XmlCcParser {
                             }
                         }
                     }
-                    return // already walked children
+                    return
                 }
 
                 "effect" -> {
-                    val fxId = attrAny(el, "id", "type", "name").orEmpty().lowercase(Locale.US)
+                    val rawFxId = attrAny(el, "id", "type", "name").orEmpty()
+                    val fxId = rawFxId.lowercase(Locale.US)
+                    val targetLayer = currentLayer ?: ensureFallbackLayer()
+
+                    // Pass-through composition markers: silently ignore without warning
+                    if (fxId.contains("copybackground") ||
+                        fxId.contains("copybg") ||
+                        fxId.contains("passthrough")
+                    ) {
+                        return
+                    }
+
                     val pretty = mapEffectIdToFriendlyName(fxId)
                     if (pretty != null) modules += pretty
+
                     if (fxId.contains("curve")) {
                         modules += "Tone Curves"
+                        val layerCurves = parseCurvesFromEffectProps(el, RgbCurvesSpec())
                         curves = parseCurvesFromEffectProps(el, curves)
+                        if (!layerCurves.isIdentity()) {
+                            targetLayer.effects += CcLayerEffectSpec(
+                                effectId = rawFxId.ifBlank { "curves" },
+                                effectType = "curves",
+                                displayName = "Tone Curves",
+                                curves = layerCurves,
+                            )
+                        }
                         return
                     }
-                    if (fxId.contains("hsl")) {
+                    if (fxId.contains("hsl") || fxId.contains("selectivecolor")) {
                         modules += "HSL Mix"
-                        hsl = parseHslFromEffectProps(el, hsl)
+                        val layerHsl = parseHslFromEffectProps(el, emptyMap())
+                        hsl = hsl + layerHsl
+                        if (layerHsl.isNotEmpty()) {
+                            targetLayer.effects += CcLayerEffectSpec(
+                                effectId = rawFxId.ifBlank { "hsl" },
+                                effectType = "hsl",
+                                displayName = "HSL Mix",
+                                hsl = layerHsl,
+                            )
+                        }
                         return
                     }
-                    // Direct attributes on <effect> tag itself (if any)
-                    attrAny(el, "brightness", "bright")?.toDoubleOrNull()?.let { brightness += normalizeSignedUnit(it) }
-                    attrAny(el, "exposure", "exp", "ev")?.toDoubleOrNull()?.let { exposure += it }
-                    attrAny(el, "contrast", "con")?.toDoubleOrNull()?.let { contrast += normalizeContrastDelta(it) }
-                    attrAny(el, "saturation", "sat", "vibrance")?.toDoubleOrNull()?.let { saturation += normalizeSaturationDelta(it) }
-                    attrAny(el, "hue", "hueShift")?.toDoubleOrNull()?.let { hueShift += it }
-                    attrAny(el, "temperature", "temp")?.toDoubleOrNull()?.let { temperature += normalizeTempDelta(it) }
-                    attrAny(el, "tint")?.toDoubleOrNull()?.let { tint += normalizeTempDelta(it) }
-                    attrAny(el, "highlights", "highlight")?.toDoubleOrNull()?.let { highlights += normalizeSignedUnit(it) }
-                    attrAny(el, "shadows", "shadow")?.toDoubleOrNull()?.let { shadows += normalizeSignedUnit(it) }
-                    if (fxId.contains("gamma")) {
-                        readEffectProperty(el, "gamma")?.let { contrast += ((it - 1.0) * 0.5).coerceIn(-0.6, 0.6) }
+
+                    val fxScalars = linkedMapOf<String, Float>()
+                    val fxKeyframes = linkedMapOf<String, MutableList<CcEffectKeyframe>>()
+                    val layerDurHint = targetLayer.durationMsHint.takeIf { it > 10f } ?: sceneDurationMs
+
+                    fun addParam(
+                        key: String,
+                        scalarValue: Float?,
+                        kfs: List<CcEffectKeyframe> = emptyList(),
+                        summaryAdder: ((Double) -> Unit)? = null,
+                    ) {
+                        if (kfs.size >= 2) {
+                            fxKeyframes.getOrPut(key) { mutableListOf() } += kfs
+                            val rep = kfs[kfs.size / 2].value
+                            fxScalars[key] = rep
+                            summaryAdder?.invoke(rep.toDouble())
+                        } else if (kfs.size == 1) {
+                            val v = kfs.first().value
+                            fxScalars[key] = v
+                            summaryAdder?.invoke(v.toDouble())
+                        } else if (scalarValue != null) {
+                            fxScalars[key] = scalarValue
+                            summaryAdder?.invoke(scalarValue.toDouble())
+                        }
                     }
 
-                    val glowBefore = glowIntensity
-                    val blurBefore = blurRadius
-                    val vigBefore = vignetteIntensity
-                    val grainBefore = grainAmount
-                    val shakeBefore = shakeIntensity
+                    // Direct attributes on <effect>
+                    attrAny(el, "brightness", "bright")?.toDoubleOrNull()?.let {
+                        val v = normalizeSignedUnit(it)
+                        addParam("brightness", v.toFloat()) { d -> brightness += d }
+                    }
+                    attrAny(el, "exposure", "exp", "ev")?.toDoubleOrNull()?.let {
+                        addParam("exposure", it.toFloat()) { d -> exposure += d }
+                    }
+                    attrAny(el, "contrast", "con")?.toDoubleOrNull()?.let {
+                        val v = normalizeContrastDelta(it)
+                        addParam("contrast", v.toFloat()) { d -> contrast += d }
+                    }
+                    attrAny(el, "saturation", "sat")?.toDoubleOrNull()?.let {
+                        val v = normalizeSaturationDelta(it, allowUnitFloat = true)
+                        addParam("saturation", v.toFloat()) { d -> saturation += d }
+                    }
+                    attrAny(el, "vibrance", "vib")?.toDoubleOrNull()?.let {
+                        val v = normalizeSignedUnit(it)
+                        addParam("vibrance", v.toFloat()) { d -> saturation += d * 35.0 }
+                    }
+                    attrAny(el, "hue", "hueShift", "hueshift")?.toDoubleOrNull()?.let {
+                        addParam("hue_shift", it.toFloat()) { d -> hueShift += d }
+                    }
+                    attrAny(el, "temperature", "temp")?.toDoubleOrNull()?.let {
+                        val v = normalizeTempDelta(it)
+                        addParam("temperature", v.toFloat()) { d -> temperature += d }
+                    }
+                    attrAny(el, "tint")?.toDoubleOrNull()?.let {
+                        val v = normalizeTempDelta(it)
+                        addParam("tint", v.toFloat()) { d -> tint += d }
+                    }
+                    attrAny(el, "highlights", "highlight")?.toDoubleOrNull()?.let {
+                        val v = normalizeSignedUnit(it)
+                        addParam("highlights", v.toFloat()) { d -> highlights += d }
+                    }
+                    attrAny(el, "shadows", "shadow")?.toDoubleOrNull()?.let {
+                        val v = normalizeSignedUnit(it)
+                        addParam("shadows", v.toFloat()) { d -> shadows += d }
+                    }
+                    attrAny(el, "whites", "white")?.toDoubleOrNull()?.let {
+                        addParam("whites", normalizeSignedUnit(it).toFloat())
+                    }
+                    attrAny(el, "blacks", "black")?.toDoubleOrNull()?.let {
+                        addParam("blacks", normalizeSignedUnit(it).toFloat())
+                    }
+                    attrAny(el, "gamma")?.toDoubleOrNull()?.let {
+                        addParam("gamma", it.toFloat().coerceIn(0.25f, 3.0f))
+                    }
+                    attrAny(el, "sharpen")?.toDoubleOrNull()?.let {
+                        addParam("sharpen", normalize01Value(it).toFloat())
+                    }
 
-                    // Walk nested <property> and sub-elements once
+                    // Walk nested <property> nodes inside <effect>, preserving EVERY <kf>
                     for (child in childElements(el)) {
                         if (child.tagName.equals("property", true)) {
-                            applyGenericPropertyNode(
+                            parsePropertyIntoEffect(
                                 prop = child,
                                 contextFxId = fxId,
-                                onBrightness = { brightness += it },
-                                onExposure = { exposure += it },
-                                onContrast = { contrast += it },
-                                onSaturation = { saturation += it },
-                                onHue = { hueShift += it },
-                                onTemp = { temperature += it },
-                                onTint = { tint += it },
-                                onHighlights = { highlights += it },
-                                onShadows = { shadows += it },
-                                onBlur = { blurRadius = maxOf(blurRadius, it) },
-                                onGlow = { glowIntensity = maxOf(glowIntensity, it) },
-                                onVignette = { vignetteIntensity = maxOf(vignetteIntensity, it) },
-                                onGrain = { grainAmount = maxOf(grainAmount, it) },
-                                onShake = { shakeIntensity = maxOf(shakeIntensity, it) },
+                                layerDurationMsHint = layerDurHint,
+                                addParam = { key, scalarVal, kfList ->
+                                    when (key) {
+                                        "brightness" -> addParam(key, scalarVal, kfList) { d -> brightness += d }
+                                        "exposure" -> addParam(key, scalarVal, kfList) { d -> exposure += d }
+                                        "contrast" -> addParam(key, scalarVal, kfList) { d -> contrast += d }
+                                        "saturation" -> addParam(key, scalarVal, kfList) { d -> saturation += d }
+                                        "hue_shift" -> addParam(key, scalarVal, kfList) { d -> hueShift += d }
+                                        "temperature" -> addParam(key, scalarVal, kfList) { d -> temperature += d }
+                                        "tint" -> addParam(key, scalarVal, kfList) { d -> tint += d }
+                                        "highlights" -> addParam(key, scalarVal, kfList) { d -> highlights += d }
+                                        "shadows" -> addParam(key, scalarVal, kfList) { d -> shadows += d }
+                                        "blur" -> addParam(key, scalarVal, kfList) { d -> blurRadius = maxOf(blurRadius, d) }
+                                        "glow" -> addParam(key, scalarVal, kfList) { d -> glowIntensity = maxOf(glowIntensity, d) }
+                                        "vignette" -> addParam(key, scalarVal, kfList) { d -> vignetteIntensity = maxOf(vignetteIntensity, d) }
+                                        "grain" -> addParam(key, scalarVal, kfList) { d -> grainAmount = maxOf(grainAmount, d) }
+                                        "shake" -> addParam(key, scalarVal, kfList) { d -> shakeIntensity = maxOf(shakeIntensity, d) }
+                                        else -> addParam(key, scalarVal, kfList, null)
+                                    }
+                                },
                                 onSpeed = { speedMultiplier = it },
                                 onPosXKf = { t, v -> recordKfTime(t); posXKfs += t to v },
                                 onPosYKf = { t, v -> recordKfTime(t); posYKfs += t to v },
@@ -503,71 +872,148 @@ object XmlCcParser {
                                 onRotKf = { t, v -> recordKfTime(t); rotKfs += t to v },
                             )
                         } else {
-                            walkElement(child, fxId)
+                            walkElement(child, targetLayer, fxId)
                         }
                     }
 
-                    // Fallback defaults if effect tag matched by ID without explicit numeric child property
-                    if ((fxId.contains("glow") || fxId.contains("bloom") || fxId.contains("halation")) && glowIntensity == glowBefore) {
+                    // Fallback / colorize / chromatic / gradient defaults when attributes sit on <effect>
+                    if ((fxId.contains("glow") || fxId.contains("bloom") || fxId.contains("halation")) &&
+                        !fxScalars.containsKey("glow")
+                    ) {
                         val direct = attrAny(el, "intensity", "alpha", "radius", "strength")?.toDoubleOrNull()
-                        glowIntensity = maxOf(glowIntensity, normalize01Value(direct ?: 0.55))
+                        val g = normalize01Value(direct ?: 0.50)
+                        addParam("glow", g.toFloat()) { d -> glowIntensity = maxOf(glowIntensity, d) }
                     }
-                    if (fxId.contains("blur") && blurRadius == blurBefore) {
+                    if (fxId.contains("blur") && !fxScalars.containsKey("blur")) {
                         val direct = attrAny(el, "strength", "radius", "amount")?.toDoubleOrNull()
-                        blurRadius = maxOf(blurRadius, normalizeBlurRadius(direct ?: 0.25))
+                        val b = normalizeBlurRadius(direct ?: 0.25)
+                        addParam("blur", b.toFloat()) { d -> blurRadius = maxOf(blurRadius, d) }
                     }
-                    if (fxId.contains("vignette") && vignetteIntensity == vigBefore) {
+                    if (fxId.contains("vignette") && !fxScalars.containsKey("vignette")) {
                         val direct = attrAny(el, "size", "strength", "intensity", "amount")?.toDoubleOrNull()
-                        vignetteIntensity = maxOf(vignetteIntensity, normalize01Value(direct ?: 0.4))
+                        val v = normalize01Value(direct ?: 0.4)
+                        addParam("vignette", v.toFloat()) { d -> vignetteIntensity = maxOf(vignetteIntensity, d) }
                     }
-                    if ((fxId.contains("grain") || fxId.contains("noise")) && grainAmount == grainBefore) {
+                    if ((fxId.contains("grain") || fxId.contains("noise")) && !fxScalars.containsKey("grain")) {
                         val direct = attrAny(el, "strength", "amount", "intensity")?.toDoubleOrNull()
-                        grainAmount = maxOf(grainAmount, normalize01Value(direct ?: 0.35))
+                        val g = normalize01Value(direct ?: 0.35)
+                        addParam("grain", g.toFloat()) { d -> grainAmount = maxOf(grainAmount, d) }
                     }
-                    if ((fxId.contains("oscillate") || fxId.contains("shake") || fxId.contains("jitter")) && shakeIntensity == shakeBefore) {
+                    if ((fxId.contains("chromatic") || fxId.contains("rgbsplit") || fxId.contains("aberration")) &&
+                        !fxScalars.containsKey("chromatic_aberration")
+                    ) {
+                        val direct = attrAny(el, "strength", "amount", "intensity", "shift")?.toDoubleOrNull()
+                        addParam("chromatic_aberration", normalize01Value(direct ?: 0.35).toFloat())
+                    }
+                    if ((fxId.contains("sharpen") || fxId.contains("unsharp")) &&
+                        !fxScalars.containsKey("sharpen")
+                    ) {
+                        val direct = attrAny(el, "strength", "amount", "intensity")?.toDoubleOrNull()
+                        addParam("sharpen", normalize01Value(direct ?: 0.45).toFloat())
+                    }
+                    if ((fxId.contains("gradient") || fxId.contains("colorize")) &&
+                        !fxScalars.containsKey("gradient")
+                    ) {
+                        val direct = attrAny(el, "alpha", "opacity", "strength", "amount")?.toDoubleOrNull()
+                        addParam("gradient", normalize01Value(direct ?: 0.28).toFloat())
+                        if (!fxScalars.containsKey("grad_r")) {
+                            val hex = attrAny(el, "color", "color1", "tintColor")
+                            val rgb = parseHexRgb(hex) ?: Triple(0.88f, 0.52f, 0.85f)
+                            fxScalars["grad_r"] = rgb.first
+                            fxScalars["grad_g"] = rgb.second
+                            fxScalars["grad_b"] = rgb.third
+                        }
+                    }
+                    if ((fxId.contains("oscillate") || fxId.contains("shake") || fxId.contains("jitter")) &&
+                        !fxScalars.containsKey("shake")
+                    ) {
                         val direct = attrAny(el, "magnitude", "mag", "amplitude", "strength", "angle")?.toDoubleOrNull()
-                        shakeIntensity = maxOf(shakeIntensity, normalize01Value(direct ?: 0.45))
+                        val sh = normalize01Value(direct ?: 0.45)
+                        addParam("shake", sh.toFloat()) { d -> shakeIntensity = maxOf(shakeIntensity, d) }
+                    }
+
+                    val enabledAttr = attrAny(el, "enabled", "isEnabled")?.let { !it.equals("false", true) } ?: true
+                    if (fxScalars.isNotEmpty() || fxKeyframes.isNotEmpty()) {
+                        val resolvedDisplay = pretty ?: cleanEffectDisplayName(rawFxId)
+                        targetLayer.effects += CcLayerEffectSpec(
+                            effectId = rawFxId.ifBlank { "effect" },
+                            effectType = inferEffectType(fxId, fxScalars.keys),
+                            displayName = resolvedDisplay,
+                            enabled = enabledAttr,
+                            scalarValues = fxScalars.toMap(),
+                            keyframes = fxKeyframes.mapValues { (_, list) -> list.sortedBy { it.time01 } },
+                        )
+                    } else if (rawFxId.isNotBlank() && pretty == null && !fxId.contains("transform")) {
+                        val friendlyUnsupported = "Unsupported effect: ${cleanEffectDisplayName(rawFxId)}"
+                        targetLayer.unsupported += friendlyUnsupported
+                        unsupportedAll += friendlyUnsupported
                     }
                     return
                 }
 
                 "property" -> {
-                    applyGenericPropertyNode(
+                    val targetLayer = currentLayer ?: ensureFallbackLayer()
+                    val fxScalars = linkedMapOf<String, Float>()
+                    val fxKeyframes = linkedMapOf<String, MutableList<CcEffectKeyframe>>()
+                    val layerDurHint = targetLayer.durationMsHint.takeIf { it > 10f } ?: sceneDurationMs
+                    parsePropertyIntoEffect(
                         prop = el,
                         contextFxId = curEffectId,
-                        onBrightness = { brightness += it },
-                        onExposure = { exposure += it },
-                        onContrast = { contrast += it },
-                        onSaturation = { saturation += it },
-                        onHue = { hueShift += it },
-                        onTemp = { temperature += it },
-                        onTint = { tint += it },
-                        onHighlights = { highlights += it },
-                        onShadows = { shadows += it },
-                        onBlur = { blurRadius = maxOf(blurRadius, it) },
-                        onGlow = { glowIntensity = maxOf(glowIntensity, it) },
-                        onVignette = { vignetteIntensity = maxOf(vignetteIntensity, it) },
-                        onGrain = { grainAmount = maxOf(grainAmount, it) },
-                        onShake = { shakeIntensity = maxOf(shakeIntensity, it) },
+                        layerDurationMsHint = layerDurHint,
+                        addParam = { key, scalarVal, kfList ->
+                            if (kfList.isNotEmpty()) {
+                                fxKeyframes[key] = kfList.toMutableList()
+                            }
+                            val rep = when {
+                                kfList.isNotEmpty() -> kfList[kfList.size / 2].value
+                                scalarVal != null -> scalarVal
+                                else -> return@parsePropertyIntoEffect
+                            }
+                            fxScalars[key] = rep
+                            when (key) {
+                                "brightness" -> brightness += rep
+                                "exposure" -> exposure += rep
+                                "contrast" -> contrast += rep
+                                "saturation" -> saturation += rep
+                                "hue_shift" -> hueShift += rep
+                                "temperature" -> temperature += rep
+                                "tint" -> tint += rep
+                                "highlights" -> highlights += rep
+                                "shadows" -> shadows += rep
+                                "blur" -> blurRadius = maxOf(blurRadius, rep.toDouble())
+                                "glow" -> glowIntensity = maxOf(glowIntensity, rep.toDouble())
+                                "vignette" -> vignetteIntensity = maxOf(vignetteIntensity, rep.toDouble())
+                                "grain" -> grainAmount = maxOf(grainAmount, rep.toDouble())
+                                "shake" -> shakeIntensity = maxOf(shakeIntensity, rep.toDouble())
+                            }
+                        },
                         onSpeed = { speedMultiplier = it },
                         onPosXKf = { t, v -> recordKfTime(t); posXKfs += t to v },
                         onPosYKf = { t, v -> recordKfTime(t); posYKfs += t to v },
                         onScaleKf = { t, v -> recordKfTime(t); scaleKfs += t to v },
                         onRotKf = { t, v -> recordKfTime(t); rotKfs += t to v },
                     )
+                    if (fxScalars.isNotEmpty() || fxKeyframes.isNotEmpty()) {
+                        targetLayer.effects += CcLayerEffectSpec(
+                            effectId = curEffectId.ifBlank { "property" },
+                            effectType = inferEffectType(curEffectId, fxScalars.keys),
+                            displayName = "Color Grade",
+                            scalarValues = fxScalars.toMap(),
+                            keyframes = fxKeyframes,
+                        )
+                    }
                     return
                 }
 
-                // Unknown tags: skip cleanly without crashing, still traverse children in case a known tag sits inside
                 else -> Unit
             }
 
             for (child in childElements(el)) {
-                walkElement(child, curEffectId)
+                walkElement(child, currentLayer, curEffectId)
             }
         }
 
-        walkElement(root)
+        walkElement(root, null)
 
         // Merge any parsed position/scale/rotation keyframes into normalized keyframesJson
         if (keyframes.isEmpty() && (posXKfs.isNotEmpty() || posYKfs.isNotEmpty() || scaleKfs.isNotEmpty() || rotKfs.isNotEmpty())) {
@@ -577,7 +1023,7 @@ object XmlCcParser {
             val denom = maxKfTimeMs.coerceAtLeast(1f)
             if (allTimes.size >= 2) {
                 allTimes.forEach { t ->
-                    val pos01 = if (maxKfTimeMs <= 1.01f) t.coerceIn(0f, 1f) else (t / denom).coerceIn(0f, 1f)
+                    val pos01 = if (maxKfTimeMs <= 1.05f) t.coerceIn(0f, 1f) else (t / denom).coerceIn(0f, 1f)
                     val x = sampleScalarAt(posXKfs, t, 0f)
                     val y = sampleScalarAt(posYKfs, t, 0f)
                     val sc = sampleScalarAt(scaleKfs, t, 100f)
@@ -590,7 +1036,6 @@ object XmlCcParser {
                         rotateDeg = rot,
                     )
                 }
-                // Derive shakeIntensity from dynamic motion spread if not already specified
                 if (shakeIntensity == 0.0) {
                     val maxMotion = maxOf(
                         posXKfs.maxOfOrNull { abs(it.second) } ?: 0f,
@@ -602,7 +1047,6 @@ object XmlCcParser {
                     }
                 }
             } else {
-                // Single static keyframe -> fold scale/rotation into preset scalar fields
                 scaleKfs.firstOrNull()?.second?.let { pct ->
                     if (pct > 103f) zoomPulse = maxOf(zoomPulse, ((pct - 100f) / 100.0).coerceIn(0.0, 1.0))
                 }
@@ -612,6 +1056,11 @@ object XmlCcParser {
             }
         }
 
+        val finalLayers = if (storedLayers.isNotEmpty()) {
+            storedLayers
+        } else {
+            parsedLayers.map { it.build() }
+        }
         if (modules.isEmpty()) modules += "Color Grade"
         val resolvedCategory = if (category.isNotBlank()) category else inferCategory(
             exposure = exposure,
@@ -629,12 +1078,14 @@ object XmlCcParser {
         )
 
         val finalDesc = description.ifBlank {
-            "XML CC (${modules.take(4).joinToString(", ")})"
+            val layerSuffix = if (finalLayers.size > 1) " • ${finalLayers.size} layers" else ""
+            "XML CC (${modules.take(4).joinToString(", ")})$layerSuffix"
         }
 
         val keyframesEncoded = if (keyframes.isNotEmpty()) PresetKeyframeStretchHelper.encode(keyframes) else ""
         val curvesEncoded = CcPreset.encodeCurves(curves)
         val hslEncoded = CcPreset.encodeHsl(hsl)
+        val layersEncoded = CcPreset.encodeLayers(finalLayers)
 
         return CcPreset(
             name = name,
@@ -669,10 +1120,196 @@ object XmlCcParser {
             curvesJson = curvesEncoded,
             hslJson = hslEncoded,
             keyframesJson = keyframesEncoded,
+            layersJson = layersEncoded,
+            unsupportedEffects = unsupportedAll.toList(),
             lutSize = lutSize,
             lutData = lutData,
             rawHeaderSnippet = rawSnippet,
         ).clamped()
+    }
+
+    private fun parsePropertyIntoEffect(
+        prop: Element,
+        contextFxId: String,
+        layerDurationMsHint: Float,
+        addParam: (key: String, scalar: Float?, keyframes: List<CcEffectKeyframe>) -> Unit,
+        onSpeed: (Double) -> Unit,
+        onPosXKf: (Float, Float) -> Unit,
+        onPosYKf: (Float, Float) -> Unit,
+        onScaleKf: (Float, Float) -> Unit,
+        onRotKf: (Float, Float) -> Unit,
+    ) {
+        val pName = attrAny(prop, "name", "id", "key").orEmpty().lowercase(Locale.US)
+        val rawVal = attrAny(prop, "value", "v")
+        val kfs = childElements(prop).filter { it.tagName.equals("kf", true) }
+        val scalarRaw = rawVal?.toDoubleOrNull()
+            ?: kfs.firstOrNull()?.let { attrAny(it, "v", "value")?.toDoubleOrNull() }
+
+        val maxRawTime = kfs.mapNotNull { attrAny(it, "t", "time")?.toFloatOrNull() }.maxOrNull() ?: 1f
+        val timeDenom = when {
+            maxRawTime <= 1.05f -> 1f
+            layerDurationMsHint > 10f && maxRawTime <= layerDurationMsHint * 1.15f -> layerDurationMsHint
+            else -> maxRawTime.coerceAtLeast(1f)
+        }
+
+        fun extractScalarKeyframes(transform: (Double) -> Float): List<CcEffectKeyframe> {
+            if (kfs.isEmpty()) return emptyList()
+            return kfs.mapNotNull { kf ->
+                val rawT = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
+                val t01 = if (timeDenom <= 1.05f) rawT.coerceIn(0f, 1f) else (rawT / timeDenom).coerceIn(0f, 1f)
+                val v = attrAny(kf, "v", "value")?.toDoubleOrNull() ?: return@mapNotNull null
+                val easing = mapEasingAttr(attrAny(kf, "e", "easing"))
+                CcEffectKeyframe(time01 = t01, value = transform(v), easing = easing)
+            }.sortedBy { it.time01 }
+        }
+
+        when {
+            pName == "brightness" || pName == "bright" || pName == "offset" -> {
+                val conv: (Double) -> Float = { normalizeSignedUnit(it).toFloat() }
+                addParam("brightness", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "exposure" || pName == "exp" || pName == "ev" -> {
+                val conv: (Double) -> Float = { it.toFloat().coerceIn(-2f, 2f) }
+                addParam("exposure", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "gamma" -> {
+                val conv: (Double) -> Float = { it.toFloat().coerceIn(0.25f, 3.0f) }
+                addParam("gamma", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "contrast" || pName == "con" -> {
+                val conv: (Double) -> Float = { normalizeContrastDelta(it).toFloat() }
+                addParam("contrast", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "saturation" || pName == "sat" -> {
+                val conv: (Double) -> Float = { normalizeSaturationDelta(it, allowUnitFloat = true).toFloat() }
+                addParam("saturation", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "vibrance" || pName == "vib" -> {
+                val conv: (Double) -> Float = { normalizeSignedUnit(it).toFloat() }
+                addParam("vibrance", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "hue" || pName == "hueshift" || pName == "shift" -> {
+                val conv: (Double) -> Float = { it.toFloat().coerceIn(-180f, 180f) }
+                addParam("hue_shift", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "temperature" || pName == "temp" || pName == "warmth" || pName == "kelvin" -> {
+                val conv: (Double) -> Float = { normalizeTempDelta(it).toFloat() }
+                addParam("temperature", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "tint" || pName == "greenmagenta" -> {
+                val conv: (Double) -> Float = { normalizeTempDelta(it).toFloat() }
+                addParam("tint", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "highlights" || pName == "highlight" -> {
+                val conv: (Double) -> Float = { normalizeSignedUnit(it).toFloat() }
+                addParam("highlights", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "shadows" || pName == "shadow" -> {
+                val conv: (Double) -> Float = { normalizeSignedUnit(it).toFloat() }
+                addParam("shadows", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "whites" || pName == "white" || pName == "whitepoint" || pName == "inwhite" -> {
+                val conv: (Double) -> Float = { d ->
+                    if (pName.contains("point") || pName.contains("inwhite")) {
+                        (1.0 - d).coerceIn(-0.8, 0.8).toFloat()
+                    } else {
+                        normalizeSignedUnit(d).toFloat()
+                    }
+                }
+                addParam("whites", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "blacks" || pName == "black" || pName == "blackpoint" || pName == "inblack" -> {
+                val conv: (Double) -> Float = { d ->
+                    if (pName.contains("point") || pName.contains("inblack")) {
+                        (-d).coerceIn(-0.8, 0.8).toFloat()
+                    } else {
+                        normalizeSignedUnit(d).toFloat()
+                    }
+                }
+                addParam("blacks", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName.contains("sharpen") || ((contextFxId.contains("sharpen") || contextFxId.contains("unsharp")) &&
+                (pName == "strength" || pName == "amount" || pName == "intensity")) -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("sharpen", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName.contains("blur") || (contextFxId.contains("blur") && (pName == "strength" || pName == "radius" || pName == "amount")) -> {
+                val conv: (Double) -> Float = { normalizeBlurRadius(it).toFloat() }
+                addParam("blur", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName.contains("glow") || ((contextFxId.contains("glow") || contextFxId.contains("bloom") || contextFxId.contains("halation")) &&
+                (pName == "intensity" || pName == "alpha" || pName == "strength" || pName == "radius" || pName == "amount")) -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("glow", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName.contains("vignette") || (contextFxId.contains("vignette") && (pName == "strength" || pName == "intensity" || pName == "size" || pName == "amount")) -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("vignette", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName.contains("grain") || pName.contains("noise") || ((contextFxId.contains("grain") || contextFxId.contains("noise")) &&
+                (pName == "strength" || pName == "amount" || pName == "intensity")) -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("grain", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName.contains("chromatic") || pName.contains("aberration") ||
+                ((contextFxId.contains("chromatic") || contextFxId.contains("rgbsplit") || contextFxId.contains("aberration")) &&
+                    (pName == "strength" || pName == "amount" || pName == "intensity" || pName == "shift")) -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("chromatic_aberration", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            (contextFxId.contains("gradient") || contextFxId.contains("colorize")) &&
+                (pName == "alpha" || pName == "opacity" || pName == "strength" || pName == "amount" || pName == "mix") -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("gradient", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            (contextFxId.contains("gradient") || contextFxId.contains("colorize")) && pName.contains("color") -> {
+                val hex = rawVal ?: kfs.firstOrNull()?.let { attrAny(it, "v", "value") }
+                parseHexRgb(hex)?.let { (r, g, b) ->
+                    addParam("grad_r", r, emptyList())
+                    addParam("grad_g", g, emptyList())
+                    addParam("grad_b", b, emptyList())
+                }
+            }
+            contextFxId.contains("colorbalance") && (pName == "red" || pName == "r" || pName == "blue" || pName == "b" || pName == "green" || pName == "g") -> {
+                val v = scalarRaw?.toFloat() ?: 0f
+                when (pName) {
+                    "red", "r" -> addParam("temperature", (v * 0.45f).coerceIn(-1f, 1f), extractScalarKeyframes { (it * 0.45).toFloat() })
+                    "blue", "b" -> addParam("temperature", (-v * 0.45f).coerceIn(-1f, 1f), extractScalarKeyframes { (-it * 0.45).toFloat() })
+                    "green", "g" -> addParam("tint", (-v * 0.45f).coerceIn(-1f, 1f), extractScalarKeyframes { (-it * 0.45).toFloat() })
+                }
+            }
+            pName.contains("shake") || pName == "magnitude" || pName == "amplitude" ||
+                ((contextFxId.contains("oscillate") || contextFxId.contains("shake") || contextFxId.contains("jitter")) &&
+                    (pName == "mag" || pName == "strength" || pName == "angle")) -> {
+                val conv: (Double) -> Float = { normalize01Value(it).toFloat() }
+                addParam("shake", scalarRaw?.let(conv), extractScalarKeyframes(conv))
+            }
+            pName == "speed" || pName == "speedmultiplier" -> scalarRaw?.let { onSpeed(it) }
+            pName == "posx" || pName == "x" -> {
+                kfs.forEach { kf ->
+                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
+                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onPosXKf(t, normalizeOffset(it)) }
+                }
+            }
+            pName == "posy" || pName == "y" -> {
+                kfs.forEach { kf ->
+                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
+                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onPosYKf(t, normalizeOffset(it)) }
+                }
+            }
+            pName == "scale" || pName == "zoom" -> {
+                kfs.forEach { kf ->
+                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
+                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onScaleKf(t, normalizeScalePercent(it)) }
+                }
+            }
+            pName == "rotation" || pName == "rotate" || pName == "angle" -> {
+                kfs.forEach { kf ->
+                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
+                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onRotKf(t, it) }
+                }
+            }
+        }
     }
 
     private fun parseJsonOrNvPresets(cleanFileName: String, utf8Text: String): List<CcPreset> {
@@ -681,9 +1318,7 @@ object XmlCcParser {
             if (utf8Text.startsWith("[")) {
                 val arr = json.decodeFromString<List<PortableCcPayload>>(utf8Text)
                 if (arr.isNotEmpty()) {
-                    return arr.map { decoded ->
-                        payloadToCcPreset(cleanFileName, decoded, isNv)
-                    }
+                    return arr.map { decoded -> payloadToCcPreset(cleanFileName, decoded, isNv) }
                 }
             }
         }
@@ -693,7 +1328,6 @@ object XmlCcParser {
                 return listOf(payloadToCcPreset(cleanFileName, single, isNv))
             }
         }
-        // Generic JSON object or pack
         return runCatching {
             val el = json.parseToJsonElement(utf8Text)
             val objList: List<JsonObject> = when (el) {
@@ -795,6 +1429,8 @@ object XmlCcParser {
             curvesJson = decoded.curvesJson,
             hslJson = decoded.hslJson,
             keyframesJson = decoded.keyframesJson,
+            layersJson = decoded.layersJson,
+            unsupportedEffects = decoded.unsupportedEffects,
             lutSize = decoded.lutSize,
             lutData = decoded.lutData,
         ).clamped()
@@ -870,6 +1506,7 @@ object XmlCcParser {
             if (safe.description.isNotBlank()) setAttribute("description", safe.description)
             if (safe.tags.isNotEmpty()) setAttribute("tags", safe.tags.joinToString(","))
             if (safe.effectModules.isNotEmpty()) setAttribute("effectModules", safe.effectModules.joinToString(","))
+            if (safe.unsupportedEffects.isNotEmpty()) setAttribute("unsupportedEffects", safe.unsupportedEffects.joinToString("|"))
             if (safe.lutSize >= 2 && safe.lutData.isNotBlank()) {
                 setAttribute("lutSize", safe.lutSize.toString())
                 setAttribute("lutData", safe.lutData)
@@ -956,6 +1593,12 @@ object XmlCcParser {
             root.appendChild(kfEl)
         }
 
+        if (safe.layersJson.isNotBlank()) {
+            val layersEl = doc.createElement("layersJson")
+            layersEl.textContent = safe.layersJson
+            root.appendChild(layersEl)
+        }
+
         val transformer = TransformerFactory.newInstance().newTransformer().apply {
             setOutputProperty(OutputKeys.INDENT, "yes")
             setOutputProperty(OutputKeys.ENCODING, "UTF-8")
@@ -1018,100 +1661,6 @@ object XmlCcParser {
         attrAny(el, *keys)?.toDoubleOrNull()?.let { return it }
         childTextAny(el, *keys)?.toDoubleOrNull()?.let { return it }
         return null
-    }
-
-    private fun readEffectProperty(effectEl: Element, vararg names: String): Double? {
-        attrAny(effectEl, *names)?.toDoubleOrNull()?.let { return it }
-        for (c in childElements(effectEl)) {
-            if (c.tagName.equals("property", true)) {
-                val pName = attrAny(c, "name", "id", "key").orEmpty().lowercase(Locale.US)
-                if (names.any { pName.contains(it.lowercase(Locale.US)) }) {
-                    attrAny(c, "value", "v")?.toDoubleOrNull()?.let { return it }
-                    val kfVal = childElements(c).firstOrNull { it.tagName.equals("kf", true) }
-                        ?.let { attrAny(it, "v", "value")?.toDoubleOrNull() }
-                    if (kfVal != null) return kfVal
-                }
-            }
-        }
-        return null
-    }
-
-    private fun applyGenericPropertyNode(
-        prop: Element,
-        contextFxId: String,
-        onBrightness: (Double) -> Unit,
-        onExposure: (Double) -> Unit,
-        onContrast: (Double) -> Unit,
-        onSaturation: (Double) -> Unit,
-        onHue: (Double) -> Unit,
-        onTemp: (Double) -> Unit,
-        onTint: (Double) -> Unit,
-        onHighlights: (Double) -> Unit,
-        onShadows: (Double) -> Unit,
-        onBlur: (Double) -> Unit,
-        onGlow: (Double) -> Unit,
-        onVignette: (Double) -> Unit,
-        onGrain: (Double) -> Unit,
-        onShake: (Double) -> Unit,
-        onSpeed: (Double) -> Unit,
-        onPosXKf: (Float, Float) -> Unit,
-        onPosYKf: (Float, Float) -> Unit,
-        onScaleKf: (Float, Float) -> Unit,
-        onRotKf: (Float, Float) -> Unit,
-    ) {
-        val pName = attrAny(prop, "name", "id", "key").orEmpty().lowercase(Locale.US)
-        val rawVal = attrAny(prop, "value", "v")
-        val kfs = childElements(prop).filter { it.tagName.equals("kf", true) }
-        val scalar = rawVal?.toDoubleOrNull()
-            ?: kfs.firstOrNull()?.let { attrAny(it, "v", "value")?.toDoubleOrNull() }
-
-        when {
-            pName == "brightness" || pName == "bright" -> scalar?.let { onBrightness(normalizeSignedUnit(it)) }
-            pName == "exposure" || pName == "exp" || pName == "ev" -> scalar?.let { onExposure(it) }
-            pName == "contrast" || pName == "con" -> scalar?.let { onContrast(normalizeContrastDelta(it)) }
-            pName == "saturation" || pName == "sat" -> scalar?.let { onSaturation(normalizeSaturationDelta(it)) }
-            pName == "hue" || pName == "hueshift" -> scalar?.let { onHue(it) }
-            pName == "temperature" || pName == "temp" || pName == "warmth" -> scalar?.let { onTemp(normalizeTempDelta(it)) }
-            pName == "tint" -> scalar?.let { onTint(normalizeTempDelta(it)) }
-            pName == "highlights" || pName == "highlight" -> scalar?.let { onHighlights(normalizeSignedUnit(it)) }
-            pName == "shadows" || pName == "shadow" -> scalar?.let { onShadows(normalizeSignedUnit(it)) }
-            pName.contains("blur") || (contextFxId.contains("blur") && (pName == "strength" || pName == "radius" || pName == "amount")) ->
-                scalar?.let { onBlur(normalizeBlurRadius(it)) }
-            pName.contains("glow") || ((contextFxId.contains("glow") || contextFxId.contains("bloom") || contextFxId.contains("halation")) && (pName == "intensity" || pName == "alpha" || pName == "strength" || pName == "radius" || pName == "amount")) ->
-                scalar?.let { onGlow(normalize01Value(it)) }
-            pName.contains("vignette") || (contextFxId.contains("vignette") && (pName == "strength" || pName == "intensity" || pName == "size" || pName == "amount")) ->
-                scalar?.let { onVignette(normalize01Value(it)) }
-            pName.contains("grain") || pName.contains("noise") || ((contextFxId.contains("grain") || contextFxId.contains("noise")) && (pName == "strength" || pName == "amount" || pName == "intensity")) ->
-                scalar?.let { onGrain(normalize01Value(it)) }
-            pName.contains("shake") || pName == "magnitude" || pName == "amplitude" ||
-                ((contextFxId.contains("oscillate") || contextFxId.contains("shake") || contextFxId.contains("jitter")) && (pName == "mag" || pName == "strength" || pName == "angle")) ->
-                scalar?.let { onShake(normalize01Value(it)) }
-            pName == "speed" || pName == "speedmultiplier" -> scalar?.let { onSpeed(it) }
-            pName == "posx" || pName == "x" -> {
-                kfs.forEach { kf ->
-                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
-                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onPosXKf(t, normalizeOffset(it)) }
-                }
-            }
-            pName == "posy" || pName == "y" -> {
-                kfs.forEach { kf ->
-                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
-                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onPosYKf(t, normalizeOffset(it)) }
-                }
-            }
-            pName == "scale" || pName == "zoom" -> {
-                kfs.forEach { kf ->
-                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
-                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onScaleKf(t, normalizeScalePercent(it)) }
-                }
-            }
-            pName == "rotation" || pName == "rotate" || pName == "angle" -> {
-                kfs.forEach { kf ->
-                    val t = attrAny(kf, "t", "time")?.toFloatOrNull() ?: 0f
-                    attrAny(kf, "v", "value")?.toFloatOrNull()?.let { onRotKf(t, it) }
-                }
-            }
-        }
     }
 
     private fun parseCurvesElement(el: Element, existing: RgbCurvesSpec): RgbCurvesSpec {
@@ -1249,6 +1798,30 @@ object XmlCcParser {
             .mapNotNull { it.trim().toFloatOrNull() }
     }
 
+    private fun parseHexRgb(raw: String?): Triple<Float, Float, Float>? {
+        val hex = raw?.trim()?.removePrefix("#") ?: return null
+        val rgbHex = when (hex.length) {
+            6 -> hex
+            8 -> hex.substring(2) // #AARRGGBB -> RRGGBB
+            else -> return null
+        }
+        val r = rgbHex.substring(0, 2).toIntOrNull(16)?.div(255f) ?: return null
+        val g = rgbHex.substring(2, 4).toIntOrNull(16)?.div(255f) ?: return null
+        val b = rgbHex.substring(4, 6).toIntOrNull(16)?.div(255f) ?: return null
+        return Triple(r, g, b)
+    }
+
+    private fun mapEasingAttr(raw: String?): String {
+        val clean = raw?.lowercase(Locale.US)?.trim() ?: return "linear"
+        return when {
+            clean.contains("step") || clean.contains("hold") -> "step"
+            clean.contains("inout") || clean.contains("cubic") -> "ease_in_out"
+            clean.contains("in") -> "ease_in"
+            clean.contains("out") -> "ease_out"
+            else -> "linear"
+        }
+    }
+
     private fun sampleScalarAt(samples: List<Pair<Float, Float>>, t: Float, fallback: Float): Float {
         if (samples.isEmpty()) return fallback
         val exact = samples.firstOrNull { abs(it.first - t) < 0.001f }
@@ -1282,7 +1855,11 @@ object XmlCcParser {
         else -> v.coerceIn(-1.0, 1.0)
     }
 
-    private fun normalizeSaturationDelta(v: Double): Double = v.coerceIn(-100.0, 100.0)
+    private fun normalizeSaturationDelta(v: Double, allowUnitFloat: Boolean): Double = when {
+        allowUnitFloat && abs(v) <= 1.0 && abs(v) > 0.0001 -> (v * 100.0).coerceIn(-100.0, 100.0)
+        allowUnitFloat && v in 1.01..2.0 -> ((v - 1.0) * 100.0).coerceIn(-100.0, 100.0)
+        else -> v.coerceIn(-100.0, 100.0)
+    }
 
     private fun normalize01Value(v: Double): Double =
         if (v > 1.5) (v / 100.0).coerceIn(0.0, 1.0) else v.coerceIn(0.0, 1.0)
@@ -1296,18 +1873,47 @@ object XmlCcParser {
     private fun normalizeScalePercent(v: Float): Float =
         if (v in 0.05f..6.0f) (v * 100f).coerceIn(25f, 400f) else v.coerceIn(25f, 400f)
 
+    private fun inferEffectType(fxId: String, keys: Set<String>): String = when {
+        keys.contains("exposure") || keys.contains("gamma") || fxId.contains("exposure") -> "exposure"
+        keys.contains("blur") || fxId.contains("blur") -> "blur"
+        keys.contains("glow") || fxId.contains("glow") || fxId.contains("bloom") -> "glow"
+        keys.contains("vignette") || fxId.contains("vignette") -> "vignette"
+        keys.contains("grain") || fxId.contains("grain") || fxId.contains("noise") -> "grain"
+        keys.contains("chromatic_aberration") || fxId.contains("chromatic") || fxId.contains("rgbsplit") -> "chromatic"
+        keys.contains("gradient") || fxId.contains("gradient") || fxId.contains("colorize") -> "gradient"
+        keys.contains("sharpen") || fxId.contains("sharpen") -> "sharpen"
+        keys.contains("shake") || fxId.contains("shake") || fxId.contains("oscillate") -> "shake"
+        else -> "color"
+    }
+
+    private fun cleanEffectDisplayName(rawId: String): String {
+        val tail = rawId.substringAfterLast('.').ifBlank { rawId }.ifBlank { "Custom Effect" }
+        return tail.replace('_', ' ')
+            .replace('-', ' ')
+            .split(Regex("\\s+"))
+            .joinToString(" ") { w ->
+                w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+            }
+    }
+
     private fun mapEffectIdToFriendlyName(fxId: String): String? = when {
-        fxId.contains("bright") || fxId.contains("contrast") -> "Brightness & Contrast"
+        fxId.contains("bright") || fxId.contains("contrast") || fxId.contains("lift") -> "Brightness & Contrast"
         fxId.contains("exposure") || fxId.contains("gamma") -> "Exposure & Gamma"
-        fxId.contains("sat") || fxId.contains("vibran") -> "Saturation"
-        fxId.contains("temp") || fxId.contains("warm") -> "Color Temperature"
+        fxId.contains("sat") || fxId.contains("vibran") -> "Saturation & Vibrance"
+        fxId.contains("hue") -> "Hue Shift"
+        fxId.contains("temp") || fxId.contains("warm") || fxId.contains("colorbalance") || fxId.contains("whitebalance") -> "Color Balance"
+        fxId.contains("highlight") || fxId.contains("shadow") || fxId.contains("levels") -> "Tone Levels"
+        fxId.contains("coloradjust") || fxId.contains("colorgrade") || fxId.contains("color_grade") -> "Color Grade"
         fxId.contains("curve") -> "Tone Curves"
-        fxId.contains("hsl") -> "HSL Mix"
-        fxId.contains("glow") || fxId.contains("bloom") -> "Glow"
+        fxId.contains("hsl") || fxId.contains("selectivecolor") -> "HSL Mix"
+        fxId.contains("sharpen") || fxId.contains("unsharp") -> "Sharpen"
+        fxId.contains("glow") || fxId.contains("bloom") || fxId.contains("halation") -> "Glow"
         fxId.contains("blur") -> "Optical Blur"
         fxId.contains("vignette") -> "Vignette"
         fxId.contains("grain") || fxId.contains("noise") -> "Film Grain"
-        fxId.contains("oscillate") || fxId.contains("shake") -> "Motion Shake"
+        fxId.contains("chromatic") || fxId.contains("rgbsplit") || fxId.contains("aberration") -> "Chromatic Aberration"
+        fxId.contains("gradient") || fxId.contains("colorize") -> "Color Gradient"
+        fxId.contains("oscillate") || fxId.contains("shake") || fxId.contains("jitter") -> "Motion Shake"
         else -> null
     }
 

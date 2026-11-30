@@ -121,9 +121,12 @@ object ProxyEffectPreviewCache {
                 tr.type != TransitionType.NONE && localB in -tr.durationMs..(clip.timelineDurationMs() + tr.durationMs)
             }
 
+        val activeCcTracks = if (snapshot.ccEnabled) {
+            snapshot.ccTracks.filter { it.isEnabled && it.intensity > 0.01f && it.endMs > spanStartMs && it.startMs < spanEndMs }
+        } else emptyList()
         val effectiveCc = snapshot.effectiveCcFor(clip)
         val effectiveCcInt = snapshot.effectiveCcIntensityFor(clip)
-        val hasPreset = effectiveCc != null && effectiveCcInt > 0.01f && effectiveCc.hasAnyVisualEffect()
+        val hasPreset = activeCcTracks.isNotEmpty() || (effectiveCc != null && effectiveCcInt > 0.01f && effectiveCc.hasAnyVisualEffect())
 
         val hasClipFx = clip.adjust != AdjustSettings() ||
             clip.stabilize != StabilizeMode.OFF ||
@@ -140,7 +143,7 @@ object ProxyEffectPreviewCache {
         }
 
         val sb = StringBuilder()
-        sb.append("v4|").append(src).append('|')
+        sb.append("v5|").append(src).append('|')
             .append(clip.effectiveTrimStartMs()).append('|')
             .append(clip.effectiveTrimEndMs()).append('|')
             .append(proxyHeight).append('x').append(proxyFps).append('|')
@@ -170,7 +173,14 @@ object ProxyEffectPreviewCache {
             .append(effectiveCc?.rotationDegrees).append(':')
             .append(effectiveCc?.curvesJson?.hashCode() ?: 0).append(':')
             .append(effectiveCc?.hslJson?.hashCode() ?: 0).append(':')
+            .append(effectiveCc?.layersJson?.hashCode() ?: 0).append(':')
             .append(effectiveCc?.lutData?.hashCode() ?: 0).append('|')
+
+        activeCcTracks.forEach { cct ->
+            sb.append("ccTrack:").append(cct.id).append(':')
+                .append(cct.startMs).append(':').append(cct.endMs).append(':')
+                .append(cct.intensity).append(':').append(cct.layers.hashCode()).append('|')
+        }
 
         if (hasNodeTs) {
             sb.append("nodeTs:")
@@ -458,6 +468,8 @@ object ProxyEffectPreviewCache {
             includeClipTransformInGl = false,
             includeOverlaysAndTexts = false,
             overrideTargetHeight = evenProxyH,
+            ccTracks = if (snapshot.ccEnabled) snapshot.ccTracks else emptyList(),
+            ccEnabled = snapshot.ccEnabled,
         )
 
         val shouldRemoveAudio = forceRemoveAudio ||

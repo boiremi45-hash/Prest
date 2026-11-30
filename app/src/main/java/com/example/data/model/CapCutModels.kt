@@ -1188,10 +1188,26 @@ data class VideoClipSegment(
 }
 
 @Serializable
+data class CcTrackItem(
+    val id: String = UUID.randomUUID().toString(),
+    val presetId: String = "",
+    val name: String = "CC Grade",
+    val startMs: Long = 0L,
+    val endMs: Long = 8_000L,
+    val isEnabled: Boolean = true,
+    val intensity: Float = 1.0f,
+    val syncedToTimelineEnd: Boolean = true,
+    val layers: List<CcLayerSpec> = emptyList(),
+    val presetSnapshot: CcPreset = CcPreset(),
+    val unsupportedEffects: List<String> = emptyList(),
+)
+
+@Serializable
 data class TimelineSnapshot(
     val clips: List<VideoClipSegment> = emptyList(),
     val transitions: List<TransitionSpec> = emptyList(),
     val effectLayers: List<VideoEffectLayer> = emptyList(),
+    val ccTracks: List<CcTrackItem> = emptyList(),
     val overlays: List<OverlayTrackItem> = emptyList(),
     val audioTracks: List<AudioTrackItem> = emptyList(),
     val textTracks: List<TextTrackItem> = emptyList(),

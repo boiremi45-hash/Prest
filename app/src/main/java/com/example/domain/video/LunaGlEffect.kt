@@ -14,6 +14,8 @@ import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import com.example.data.model.AdjustSettings
 import com.example.data.model.AnimationSettings
+import com.example.data.model.CcPreset
+import com.example.data.model.CcTrackItem
 import com.example.data.model.ClipAnimationType
 import com.example.data.model.KeyframeEvaluator
 import com.example.data.model.KeyframeNode
@@ -22,6 +24,8 @@ import com.example.data.model.MotionBlurSettings
 import com.example.data.model.TransformSettings
 import com.example.data.model.TransitionType
 import com.example.data.model.VideoEffectLayer
+import com.example.domain.cc.CcLayerEvaluator
+import com.example.domain.cc.EvaluatedCcFrame
 import kotlin.math.abs
 
 object ExportEffectWarningTracker {
@@ -95,6 +99,10 @@ data class LunaShaderParams(
     val removeBackground: Boolean = false,
     val depthAmount: Float = 0f,
     val bones: List<com.example.data.model.RigBone> = emptyList(),
+    val ccEnabled: Boolean = true,
+    val ccTracks: List<CcTrackItem> = emptyList(),
+    val fallbackCcPreset: CcPreset = CcPreset(),
+    val fallbackCcIntensity: Float = 1f,
 )
 
 @UnstableApi
@@ -377,26 +385,62 @@ private class LunaShaderProgram(
             program.setFloatsUniform("uTexelSize", floatArrayOf(1f / width, 1f / height))
             program.setFloatUniform("uBypass", if (params.bypass) 1f else 0f)
 
-            val bright = ((evaluated.brightness / 50f) * 0.45f + (params.presetExposure + params.presetBrightness) * 0.4f).coerceIn(-0.9f, 0.9f)
-            val contr = (1f + (evaluated.contrast / 50f) * 0.65f + params.presetContrast * 0.6f).coerceIn(0.25f, 2.2f)
-            val sat = (1f + (evaluated.saturation / 50f) * 0.9f + (params.presetSaturation / 100f)).coerceIn(0f, 2.5f)
-            val hueRad = ((params.adjust.hue / 50f) * 0.9f + params.presetHueDeg * 0.01745f)
-            val temp = (params.adjust.temp / 50f * 0.35f + params.presetTemperature * 0.25f).coerceIn(-0.6f, 0.6f)
-            val sharpenAmt = ((params.adjust.sharpen / 100f) * 1.4f + (params.adjust.clarity / 50f) * 0.65f).coerceIn(-0.5f, 2.0f)
-            val vignetteAmt = ((params.adjust.vignette / 50f) + params.presetVignette).coerceIn(-0.8f, 1.2f)
-            val grainAmt = ((params.adjust.grain / 100f) * 0.22f + params.presetGrain * 0.15f).coerceIn(0f, 0.35f)
+            val ccEval: EvaluatedCcFrame = if (!params.ccEnabled) {
+                EvaluatedCcFrame()
+            } else if (params.ccTracks.isNotEmpty() || params.fallbackCcPreset.hasAnyVisualEffect()) {
+                CcLayerEvaluator.evaluateTracks(
+                    ccTracks = params.ccTracks,
+                    fallbackPreset = params.fallbackCcPreset.takeIf { it.hasAnyVisualEffect() },
+                    fallbackIntensity = params.fallbackCcIntensity,
+                    timelineMs = timelineMs,
+                )
+            } else {
+                EvaluatedCcFrame(
+                    exposure = params.presetExposure,
+                    brightness = params.presetBrightness,
+                    contrast = params.presetContrast,
+                    saturation = params.presetSaturation,
+                    hueDeg = params.presetHueDeg,
+                    temperature = params.presetTemperature,
+                    tint = params.presetTint,
+                    vignette = params.presetVignette,
+                    glow = params.presetGlow,
+                    grain = params.presetGrain,
+                    blur = params.presetBlur,
+                )
+            }
+
+            val bright = ((evaluated.brightness / 50f) * 0.45f + ccEval.brightness * 0.42f).coerceIn(-0.95f, 0.95f)
+            val expStops = ccEval.exposure.coerceIn(-2.0f, 2.0f)
+            val contr = (1f + (evaluated.contrast / 50f) * 0.65f + ccEval.contrast * 0.65f).coerceIn(0.25f, 2.4f)
+            val sat = (1f + (evaluated.saturation / 50f) * 0.9f + (ccEval.saturation / 100f)).coerceIn(0f, 2.8f)
+            val hueRad = ((params.adjust.hue / 50f) * 0.9f + ccEval.hueDeg * 0.01745f)
+            val temp = (params.adjust.temp / 50f * 0.35f + ccEval.temperature * 0.35f).coerceIn(-0.8f, 0.8f)
+            val sharpenAmt = ((params.adjust.sharpen / 100f) * 1.4f + (params.adjust.clarity / 50f) * 0.65f + ccEval.sharpen * 1.25f).coerceIn(-0.5f, 2.5f)
+            val vignetteAmt = ((params.adjust.vignette / 50f) + ccEval.vignette).coerceIn(-0.8f, 1.3f)
+            val grainAmt = ((params.adjust.grain / 100f) * 0.22f + ccEval.grain * 0.16f).coerceIn(0f, 0.38f)
 
             program.setFloatUniform("uBrightness", bright)
+            program.setFloatUniform("uExposure", expStops)
             program.setFloatUniform("uContrast", contr)
             program.setFloatUniform("uSaturation", sat)
             program.setFloatUniform("uHueRad", hueRad)
             program.setFloatUniform("uTemp", temp)
-            program.setFloatUniform("uTint", params.presetTint)
+            program.setFloatUniform("uTint", ccEval.tint.coerceIn(-0.8f, 0.8f))
+            program.setFloatUniform("uHighlights", ccEval.highlights.coerceIn(-1f, 1f))
+            program.setFloatUniform("uShadows", ccEval.shadows.coerceIn(-1f, 1f))
+            program.setFloatUniform("uWhites", ccEval.whites.coerceIn(-1f, 1f))
+            program.setFloatUniform("uBlacks", ccEval.blacks.coerceIn(-1f, 1f))
+            program.setFloatUniform("uGamma", ccEval.gamma.coerceIn(0.25f, 3.0f))
+            program.setFloatUniform("uVibrance", ccEval.vibrance.coerceIn(-1f, 1f))
             program.setFloatUniform("uSharpen", sharpenAmt)
             program.setFloatUniform("uVignette", vignetteAmt)
             program.setFloatUniform("uGrain", grainAmt)
-            program.setFloatUniform("uGlow", params.presetGlow)
-            program.setFloatUniform("uPresetBlur", params.presetBlur.coerceIn(0f, 25f))
+            program.setFloatUniform("uGlow", ccEval.glow.coerceIn(0f, 1.2f))
+            program.setFloatUniform("uPresetBlur", ccEval.blur.coerceIn(0f, 25f))
+            program.setFloatUniform("uChromatic", ccEval.chromaticAberration.coerceIn(0f, 1f))
+            program.setFloatUniform("uGradientAmt", ccEval.gradientAmount.coerceIn(0f, 1f))
+            program.setFloatsUniform("uGradientColor", floatArrayOf(ccEval.gradientColorR, ccEval.gradientColorG, ccEval.gradientColorB))
             program.setFloatUniform("uOpacity", (evaluated.opacity * params.opacityScale).coerceIn(0.05f, 1f))
 
             program.setIntUniform("uEffectCode", activeFx?.type?.code ?: 0)
@@ -528,16 +572,26 @@ uniform vec2 uTexelSize;
 uniform float uBypass;
 
 uniform float uBrightness;
+uniform float uExposure;
 uniform float uContrast;
 uniform float uSaturation;
 uniform float uHueRad;
 uniform float uTemp;
 uniform float uTint;
+uniform float uHighlights;
+uniform float uShadows;
+uniform float uWhites;
+uniform float uBlacks;
+uniform float uGamma;
+uniform float uVibrance;
 uniform float uSharpen;
 uniform float uVignette;
 uniform float uGrain;
 uniform float uGlow;
 uniform float uPresetBlur;
+uniform float uChromatic;
+uniform float uGradientAmt;
+uniform vec3 uGradientColor;
 uniform float uOpacity;
 
 uniform int uEffectCode;
@@ -789,10 +843,37 @@ void main() {
         color = mix(echoComposite, dirBlur, 0.32 * gScale);
     }
 
-    // 7. Standard Color Adjustments
+    // 7. Standard + Multi-Layer XML CC Color Grading
+    if (uChromatic > 0.008) {
+        float caShift = uChromatic * 0.012;
+        float caR = texture2D(uTexSampler, clamp(sampleUv + vec2(caShift, 0.0), 0.001, 0.999)).r;
+        float caB = texture2D(uTexSampler, clamp(sampleUv - vec2(caShift, 0.0), 0.001, 0.999)).b;
+        color = mix(color, vec3(caR, color.g, caB), clamp(uChromatic * 0.9, 0.0, 1.0));
+    }
+    if (abs(uExposure) > 0.004) {
+        color = clamp(color * pow(2.0, uExposure), 0.0, 1.5);
+    }
+    if (abs(uGamma - 1.0) > 0.01) {
+        color = pow(max(color, vec3(0.0001)), vec3(1.0 / clamp(uGamma, 0.25, 3.0)));
+    }
     color = color + vec3(uBrightness);
+    if (abs(uShadows) > 0.005 || abs(uHighlights) > 0.005 || abs(uBlacks) > 0.005 || abs(uWhites) > 0.005) {
+        float baseLuma = dot(clamp(color, 0.0, 1.0), vec3(0.299, 0.587, 0.114));
+        float shMask = pow(clamp(1.0 - baseLuma, 0.0, 1.0), 1.6);
+        float hiMask = pow(clamp(baseLuma, 0.0, 1.0), 1.6);
+        float blMask = pow(clamp(1.0 - baseLuma, 0.0, 1.0), 2.2);
+        float whMask = pow(clamp(baseLuma, 0.0, 1.0), 2.2);
+        color += vec3(uShadows * 0.28 * shMask + uHighlights * 0.28 * hiMask + uBlacks * 0.18 * blMask + uWhites * 0.18 * whMask);
+    }
     color = (color - 0.5) * uContrast + 0.5;
     float luma = dot(color, vec3(0.299, 0.587, 0.114));
+    if (abs(uVibrance) > 0.005) {
+        float mx = max(color.r, max(color.g, color.b));
+        float mn = min(color.r, min(color.g, color.b));
+        float curSat = clamp(mx - mn, 0.0, 1.0);
+        float vibScale = 1.0 + uVibrance * (1.0 - curSat) * 0.85;
+        color = mix(vec3(luma), color, clamp(vibScale, 0.0, 2.2));
+    }
     color = mix(vec3(luma), color, uSaturation);
     if (abs(uHueRad) > 0.01) {
         color = shiftHue(color, uHueRad);
@@ -800,8 +881,12 @@ void main() {
     color.r += uTemp * 0.28 + uTint * 0.10;
     color.g -= uTint * 0.18;
     color.b -= uTemp * 0.28 - uTint * 0.10;
+    if (uGradientAmt > 0.005) {
+        float gradMix = uGradientAmt * (0.35 + 0.65 * (1.0 - uv.y));
+        color = mix(color, uGradientColor, clamp(gradMix * 0.65, 0.0, 0.85));
+    }
     if (uGlow > 0.01) {
-        color += color * uGlow * 0.22;
+        color += color * uGlow * 0.24;
     }
 
     // 8. Vignette & Grain
