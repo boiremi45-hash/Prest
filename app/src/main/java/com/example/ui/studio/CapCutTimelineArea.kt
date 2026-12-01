@@ -48,13 +48,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -102,7 +106,11 @@ import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -159,6 +167,7 @@ fun CapCutTimelineArea(
     clipThumbnails: Map<String, List<ImageBitmap>>,
     hasEndingCard: Boolean,
     playheadMs: Long,
+    livePlayheadMsState: State<Long>? = null,
     totalDurationMs: Long,
     timelineZoom: Float,
     selectedClipId: String?,
@@ -170,6 +179,7 @@ fun CapCutTimelineArea(
     selectedKeyframeId: String?,
     selectedVolumeKeyframeId: String?,
     onUpdatePlayhead: (Long) -> Unit,
+    onScrubPlayhead: ((Long) -> Unit)? = null,
     onUpdateZoom: (Float) -> Unit,
     onScrubStart: () -> Unit = {},
     onScrubEnd: () -> Unit = {},
@@ -217,15 +227,23 @@ fun CapCutTimelineArea(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val timelineScope = rememberCoroutineScope()
     val pxPerSec = with(density) { (60.dp * timelineZoom).toPx() }.coerceAtLeast(24f)
-    val latestPlayheadMs by rememberUpdatedState(playheadMs)
+    val fallbackPlayheadState = rememberUpdatedState(playheadMs)
+    val effectivePlayheadState = livePlayheadMsState ?: fallbackPlayheadState
     val latestTotalDurationMs by rememberUpdatedState(totalDurationMs)
     val latestZoom by rememberUpdatedState(timelineZoom)
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
     val latestOnUpdatePlayhead by rememberUpdatedState(onUpdatePlayhead)
+    val latestOnScrubPlayhead by rememberUpdatedState(onScrubPlayhead)
     val latestOnUpdateZoom by rememberUpdatedState(onUpdateZoom)
     val latestOnScrubStart by rememberUpdatedState(onScrubStart)
     val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+
+    // Mutable refs prevent full-timeline recomposition while scrubbing or dragging playhead
+    val isPlayheadDraggingRef = remember { AtomicBoolean(false) }
+    val scrubTimeMsRef = remember { AtomicLong(playheadMs) }
+    val playheadVisualNudgePx = remember { mutableFloatStateOf(0f) }
 
     val safeVideoCount = videoTrackCount.coerceIn(1, 8)
     val textCfg = remember(trackConfigs) {
@@ -299,45 +317,64 @@ fun CapCutTimelineArea(
         val maxTimelineScrollPx = timelineWidthPx.roundToInt().coerceAtLeast(0)
         val hScrollState = rememberScrollState()
         val vScrollState = rememberScrollState()
+        val latestMaxScrollPx by rememberUpdatedState(maxTimelineScrollPx)
 
-        LaunchedEffect(hScrollState.isScrollInProgress) {
-            if (hScrollState.isScrollInProgress) {
-                latestOnScrubStart()
-            }
-        }
-
-        LaunchedEffect(hScrollState, pxPerSec, totalDurationMs, maxTimelineScrollPx) {
+        // Track horizontal scroll scrub strictly via snapshotFlow (zero composition reads of isScrollInProgress)
+        LaunchedEffect(hScrollState, totalDurationMs, maxTimelineScrollPx) {
             var wasScrolling = false
             snapshotFlow { hScrollState.value to hScrollState.isScrollInProgress }
                 .collect { (scrollPx, scrolling) ->
+                    if (isPlayheadDraggingRef.get()) return@collect
                     if (scrolling) {
-                        wasScrolling = true
-                        val clampedPx = scrollPx.coerceIn(0, maxTimelineScrollPx)
-                        val ms = ((clampedPx / latestPxPerSec) * 1000f)
-                            .roundToLong()
-                            .coerceIn(0L, latestTotalDurationMs)
-                        if (ms != latestPlayheadMs) {
-                            latestOnUpdatePlayhead(ms)
+                        if (!wasScrolling) {
+                            wasScrolling = true
+                            scrubTimeMsRef.set(effectivePlayheadState.value)
+                            latestOnScrubStart()
+                        }
+                        val ms = PlaybackSyncUtils.computeScrollTimelineMs(
+                            scrollPx = scrollPx,
+                            maxScrollPx = latestMaxScrollPx,
+                            pxPerSec = latestPxPerSec,
+                            maxDurationMs = latestTotalDurationMs,
+                        )
+                        if (ms != scrubTimeMsRef.get()) {
+                            scrubTimeMsRef.set(ms)
+                            (latestOnScrubPlayhead ?: latestOnUpdatePlayhead)(ms)
                         }
                     } else if (wasScrolling) {
                         wasScrolling = false
-                        if (scrollPx > maxTimelineScrollPx) {
-                            hScrollState.scrollTo(maxTimelineScrollPx)
+                        if (scrollPx > latestMaxScrollPx) {
+                            hScrollState.scrollTo(latestMaxScrollPx)
                         }
+                        val finalMs = PlaybackSyncUtils.computeScrollTimelineMs(
+                            scrollPx = scrollPx.coerceIn(0, latestMaxScrollPx),
+                            maxScrollPx = latestMaxScrollPx,
+                            pxPerSec = latestPxPerSec,
+                            maxDurationMs = latestTotalDurationMs,
+                        )
+                        scrubTimeMsRef.set(finalMs)
+                        latestOnUpdatePlayhead(finalMs)
                         latestOnScrubEnd()
                     }
                 }
         }
 
-        LaunchedEffect(playheadMs, pxPerSec, totalDurationMs, maxTimelineScrollPx) {
-            if (!hScrollState.isScrollInProgress) {
-                val target = ((playheadMs.coerceIn(0L, totalDurationMs) / 1000f) * pxPerSec)
-                    .roundToInt()
-                    .coerceIn(0, maxTimelineScrollPx)
-                if (abs(hScrollState.value - target) > 2) {
-                    hScrollState.scrollTo(target)
+        // Sync timeline scroll cleanly from single livePlayheadMsState clock without recomposing track rows
+        LaunchedEffect(effectivePlayheadState, pxPerSec, totalDurationMs, maxTimelineScrollPx) {
+            snapshotFlow { effectivePlayheadState.value }
+                .collect { liveMs ->
+                    if (!hScrollState.isScrollInProgress && !isPlayheadDraggingRef.get()) {
+                        val target = PlaybackSyncUtils.computePlayheadScrollPx(
+                            playheadMs = liveMs,
+                            pxPerSec = latestPxPerSec,
+                            maxScrollPx = latestMaxScrollPx,
+                            maxDurationMs = latestTotalDurationMs,
+                        )
+                        if (abs(hScrollState.value - target) >= 1) {
+                            hScrollState.scrollTo(target)
+                        }
+                    }
                 }
-            }
         }
 
         val textLaneDp = textCfg.heightDp.coerceIn(30f, 110f).dp
@@ -1328,33 +1365,86 @@ fun CapCutTimelineArea(
             }
         }
 
-        // BUG 4 FIX: Prominent draggable white playhead line + top downward triangle spanning ALL tracks
+        // Prominent draggable white playhead line + top downward triangle spanning ALL tracks
+        // Uses pointer capture (Down/Move/Up/Cancel), mutable ref, withFrameNanos, and GPU graphicsLayer translationX
         Box(
             modifier = Modifier
                 .offset(x = TRACK_HEADER_WIDTH + halfViewportDp - 14.dp)
+                .graphicsLayer {
+                    translationX = playheadVisualNudgePx.floatValue
+                }
                 .width(28.dp)
                 .fillMaxHeight()
                 .zIndex(20f)
-                .pointerInput(totalDurationMs, pxPerSec) {
-                    var accumMs = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            accumMs = 0f
-                            latestOnScrubStart()
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            accumMs += (dragAmount / latestPxPerSec) * 1000f
-                            val wholeMs = accumMs.toLong()
-                            if (wholeMs != 0L) {
-                                accumMs -= wholeMs
-                                val nextMs = (latestPlayheadMs + wholeMs).coerceIn(0L, latestTotalDurationMs)
-                                latestOnUpdatePlayhead(nextMs)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        down.consume()
+                        val activePointerId = down.id
+                        val startMs = effectivePlayheadState.value.coerceIn(0L, latestTotalDurationMs)
+                        var accumDragPx = 0f
+                        isPlayheadDraggingRef.set(true)
+                        scrubTimeMsRef.set(startMs)
+                        latestOnScrubStart()
+
+                        val frameSyncJob: Job = timelineScope.launch {
+                            while (isPlayheadDraggingRef.get()) {
+                                withFrameNanos {
+                                    val targetMs = scrubTimeMsRef.get().coerceIn(0L, latestTotalDurationMs)
+                                    val exactPx = (targetMs / 1000f) * latestPxPerSec
+                                    val targetScrollPx = exactPx.roundToInt().coerceIn(0, latestMaxScrollPx)
+                                    playheadVisualNudgePx.floatValue = (exactPx - targetScrollPx).coerceIn(-2f, 2f)
+                                    if (abs(hScrollState.value - targetScrollPx) >= 1) {
+                                        hScrollState.dispatchRawDelta((targetScrollPx - hScrollState.value).toFloat())
+                                    }
+                                }
                             }
-                        },
-                        onDragEnd = { latestOnScrubEnd() },
-                        onDragCancel = { latestOnScrubEnd() },
-                    )
+                        }
+
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val tracked = event.changes.firstOrNull { it.id == activePointerId }
+                                    ?: event.changes.firstOrNull { it.pressed }
+                                if (tracked != null && tracked.pressed) {
+                                    val dx = tracked.position.x - tracked.previousPosition.x
+                                    if (abs(dx) > 0f) {
+                                        accumDragPx += dx
+                                        val nextMs = PlaybackSyncUtils.computeScrubTargetMs(
+                                            startMs = startMs,
+                                            dragDeltaPx = accumDragPx,
+                                            pxPerSec = latestPxPerSec,
+                                            maxDurationMs = latestTotalDurationMs,
+                                        )
+                                        if (nextMs != scrubTimeMsRef.get()) {
+                                            scrubTimeMsRef.set(nextMs)
+                                            (latestOnScrubPlayhead ?: latestOnUpdatePlayhead)(nextMs)
+                                        }
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            frameSyncJob.cancel()
+                            playheadVisualNudgePx.floatValue = 0f
+                            isPlayheadDraggingRef.set(false)
+                            val finalMs = scrubTimeMsRef.get().coerceIn(0L, latestTotalDurationMs)
+                            val snapPx = PlaybackSyncUtils.computePlayheadScrollPx(
+                                playheadMs = finalMs,
+                                pxPerSec = latestPxPerSec,
+                                maxScrollPx = latestMaxScrollPx,
+                                maxDurationMs = latestTotalDurationMs,
+                            )
+                            if (abs(hScrollState.value - snapPx) >= 1) {
+                                hScrollState.dispatchRawDelta((snapPx - hScrollState.value).toFloat())
+                            }
+                            latestOnUpdatePlayhead(finalMs)
+                            latestOnScrubEnd()
+                        }
+                    }
                 }
                 .testTag("timeline_playhead"),
         ) {

@@ -1104,5 +1104,60 @@ class CapCutEngineTest {
         val legacyDecoded = json.decodeFromString(com.example.data.model.TimelineSnapshot.serializer(), legacyJson)
         assertTrue(legacyDecoded.ccTracks.isEmpty())
     }
+
+    @Test
+    fun playbackSyncUtils_throttlesDecoderSeeksAndRecoversOnStaleTimeout() {
+        val sync = com.example.ui.studio.PlaybackSyncUtils
+        // Actively seeking decoder within 160ms must skip new scrub seek
+        assertTrue(
+            !sync.shouldDispatchScrubSeek(
+                isDecoderSeeking = true,
+                nowElapsedMs = 1_050L,
+                lastSeekIssuedMs = 1_000L,
+                lastSeekDispatchedMs = 950L,
+            )
+        )
+        // Decoder idle, but within 33ms (~30fps) interval -> skip
+        assertTrue(
+            !sync.shouldDispatchScrubSeek(
+                isDecoderSeeking = false,
+                nowElapsedMs = 1_020L,
+                lastSeekIssuedMs = 1_000L,
+                lastSeekDispatchedMs = 1_000L,
+            )
+        )
+        // Decoder idle and >= 33ms elapsed -> dispatch
+        assertTrue(
+            sync.shouldDispatchScrubSeek(
+                isDecoderSeeking = false,
+                nowElapsedMs = 1_035L,
+                lastSeekIssuedMs = 1_000L,
+                lastSeekDispatchedMs = 1_000L,
+            )
+        )
+        // Stuck isSeeking flag recovers cleanly after stale timeout (160ms)
+        assertTrue(
+            sync.shouldDispatchScrubSeek(
+                isDecoderSeeking = true,
+                nowElapsedMs = 1_200L,
+                lastSeekIssuedMs = 1_000L,
+                lastSeekDispatchedMs = 1_000L,
+            )
+        )
+    }
+
+    @Test
+    fun playbackSyncUtils_clampsScrubTargetAndScrollRoundtrip() {
+        val sync = com.example.ui.studio.PlaybackSyncUtils
+        assertEquals(2_500L, sync.computeScrubTargetMs(startMs = 2_000L, dragDeltaPx = 60f, pxPerSec = 120f, maxDurationMs = 10_000L))
+        assertEquals(0L, sync.computeScrubTargetMs(startMs = 500L, dragDeltaPx = -200f, pxPerSec = 120f, maxDurationMs = 10_000L))
+        assertEquals(10_000L, sync.computeScrubTargetMs(startMs = 9_500L, dragDeltaPx = 300f, pxPerSec = 120f, maxDurationMs = 10_000L))
+
+        val px = sync.computePlayheadScrollPx(playheadMs = 4_000L, pxPerSec = 100f, maxScrollPx = 1_000, maxDurationMs = 10_000L)
+        assertEquals(400, px)
+        assertEquals(4_000L, sync.computeScrollTimelineMs(scrollPx = px, maxScrollPx = 1_000, pxPerSec = 100f, maxDurationMs = 10_000L))
+        assertEquals(180L, sync.computeAudioDriftMs(playerPositionMs = 1_000L, expectedMediaMs = 1_180L))
+    }
 }
+
 
