@@ -302,7 +302,14 @@ class LunaEnhancerCoordinator private constructor(context: Context) {
             }
             if (!status.isTerminal) {
                 val pillText = when (status) {
-                    EnhanceQueueStatus.WAKING_SPACE -> "Waking HF Space..."
+                    EnhanceQueueStatus.WAKING_SPACE -> {
+                        if (detail.startsWith("Waking up Space", ignoreCase = true)) {
+                            detail
+                        } else {
+                            "Waking up Space... ($detail)"
+                        }
+                    }
+                    EnhanceQueueStatus.EXTRACTING_FRAMES -> detail
                     else -> "$bannerPrefix: ${pct.coerceIn(0, 100)}%"
                 }
                 _globalBanner.value = GlobalEnhancerBannerState(
@@ -327,148 +334,234 @@ class LunaEnhancerCoordinator private constructor(context: Context) {
                 if (token.isBlank()) {
                     cloudFailureReason = "Add Hugging Face Token to unlock Cloud AI"
                 } else if (!cloudClient.isNetworkAvailable()) {
-                    cloudFailureReason = "Hugging Face Cloud failed - using On-Device Enhance instead"
+                    cloudFailureReason = "Cloud Error: No internet connection • Hugging Face Cloud failed - using On-Device"
                 } else {
-                    val uploadClipFile = File(appContext.cacheDir, "hf_in_${item.id}.mp4").also { tempWorkFiles.add(it) }
                     val isSplit = originalInfo.durationMs > huggingface_config.MAX_CLOUD_DURATION_MS && item.splitCloud60s
-                    val clipPrepResult = if (isSplit) {
-                        updateItem(EnhanceQueueStatus.UPLOADING, 2, "Preparing first 60s for Hugging Face Cloud AI...", usedCloud = true)
-                        EnhancerVideoProcessor.trimClipBlocking(
+                    val cloudSourceUri: Uri?
+                    val cloudSegmentInfo: ProbedVideoInfo
+
+                    if (isSplit) {
+                        val first60File = File(appContext.cacheDir, "hf_seg60_${item.id}.mp4").also { tempWorkFiles.add(it) }
+                        updateItem(EnhanceQueueStatus.EXTRACTING_FRAMES, 2, "Preparing first 60s segment for Cloud AI...", usedCloud = true)
+                        val trimRes = EnhancerVideoProcessor.trimClipBlocking(
                             context = appContext,
                             sourceUri = srcUri,
                             startMs = 0L,
                             endMs = huggingface_config.MAX_CLOUD_DURATION_MS,
-                            destFile = uploadClipFile,
+                            destFile = first60File,
                             isCancelled = { cancelRequested },
                         )
+                        if (trimRes.isFailure) {
+                            cloudSourceUri = null
+                            cloudSegmentInfo = originalInfo
+                            cloudFailureReason = "${GradioApiMathAndParser.formatCloudError(trimRes.exceptionOrNull()?.message)} • Hugging Face Cloud failed - using On-Device"
+                        } else {
+                            cloudSourceUri = Uri.fromFile(first60File)
+                            cloudSegmentInfo = EnhancerVideoProcessor.probeVideo(appContext, cloudSourceUri)
+                        }
                     } else if (originalInfo.durationMs > huggingface_config.MAX_CLOUD_DURATION_MS) {
-                        Result.failure(IllegalStateException("Video exceeds 60s Cloud limit"))
+                        cloudSourceUri = null
+                        cloudSegmentInfo = originalInfo
+                        cloudFailureReason = "Cloud Error: Clip exceeds 60s Cloud limit • Hugging Face Cloud failed - using On-Device"
                     } else {
-                        copyUriToFile(srcUri, uploadClipFile)
+                        cloudSourceUri = srcUri
+                        cloudSegmentInfo = originalInfo
                     }
 
-                    if (clipPrepResult.isFailure) {
-                        cloudFailureReason = "Hugging Face Cloud failed - using On-Device Enhance instead"
-                    } else {
-                        val cloudRes = cloudClient.runCloudEnhancement(
-                            inputFile = uploadClipFile,
-                            appSettings = appSettings.value,
-                            enhanceSettings = item.settings,
-                            token = token,
+                    if (cloudSourceUri != null) {
+                        val cloudWorkDir = File(appContext.cacheDir, "hf_frames_${item.id}_${System.currentTimeMillis()}").apply { mkdirs() }
+                        tempWorkFiles.add(cloudWorkDir)
+
+                        val inFramesDir = File(cloudWorkDir, "in").apply { mkdirs() }
+                        val outFramesDir = File(cloudWorkDir, "out").apply { mkdirs() }
+
+                        updateItem(
+                            EnhanceQueueStatus.EXTRACTING_FRAMES,
+                            3,
+                            "Extracting video frames at ${cloudSegmentInfo.fps}fps...",
+                            usedCloud = true,
+                        )
+                        val extractedRes = EnhancerVideoProcessor.extractFramesAsJpegBlocking(
+                            context = appContext,
+                            sourceUri = cloudSourceUri,
+                            originalInfo = cloudSegmentInfo,
+                            outDir = inFramesDir,
                             isCancelled = { cancelRequested },
-                            onStatus = { st, pct, detail ->
-                                updateItem(st, pct, detail, usedCloud = true)
+                            onProgress = { count, total ->
+                                updateItem(
+                                    EnhanceQueueStatus.EXTRACTING_FRAMES,
+                                    3 + ((count * 5) / total.coerceAtLeast(1)),
+                                    "Extracting frames: $count / $total JPGs",
+                                    usedCloud = true,
+                                )
                             },
                         )
 
-                        if (cloudRes.isSuccess) {
-                            val resultData = cloudRes.getOrThrow()
-                            tempWorkFiles.add(resultData.downloadedFile)
-                            updateItem(
-                                EnhanceQueueStatus.REBUILDING,
-                                88,
-                                "Rebuilding MP4 with original audio & GL filters...",
-                                usedCloud = true,
+                        if (extractedRes.isFailure) {
+                            val errMsg = extractedRes.exceptionOrNull()?.message ?: "Frame extraction failed"
+                            cloudFailureReason = "${GradioApiMathAndParser.formatCloudError(errMsg)} • Hugging Face Cloud failed - using On-Device"
+                        } else {
+                            val extractedFrames = extractedRes.getOrThrow()
+                            val cloudRes = cloudClient.runCloudFramesEnhancement(
+                                inputFrames = extractedFrames,
+                                appSettings = appSettings.value,
+                                enhanceSettings = item.settings,
+                                token = token,
+                                outputDir = outFramesDir,
+                                isCancelled = { cancelRequested },
+                                onStatus = { st, pct, detail ->
+                                    updateItem(st, pct, detail, usedCloud = true)
+                                },
                             )
 
-                            if (isSplit) {
-                                // First 60s cloud rebuilt + tail >60s on-device -> concatenate seamlessly
-                                val part1Processed = EnhancerVideoProcessor.processWithTransformerBlocking(
-                                    context = appContext,
-                                    projectId = "${item.id}_p1",
-                                    videoSourceUri = Uri.fromFile(resultData.downloadedFile),
-                                    audioSourceUri = srcUri,
-                                    originalInfo = originalInfo.copy(durationMs = huggingface_config.MAX_CLOUD_DURATION_MS),
-                                    settings = item.settings,
+                            if (cloudRes.isSuccess) {
+                                val resultData = cloudRes.getOrThrow()
+                                val rebuiltVideoOnly = File(cloudWorkDir, "rebuilt_video.mp4").also { tempWorkFiles.add(it) }
+                                val (targetW, targetH) = EnhancerVideoProcessor.computeTargetDimensions(
+                                    srcWidth = cloudSegmentInfo.width,
+                                    srcHeight = cloudSegmentInfo.height,
+                                    resolution = item.settings.resolution,
+                                )
+                                val rebuildFps = item.settings.interpolation.targetFps ?: cloudSegmentInfo.fps
+
+                                updateItem(
+                                    EnhanceQueueStatus.REBUILDING,
+                                    86,
+                                    "Rebuilding ${targetW}x${targetH} @ ${rebuildFps}fps...",
+                                    usedCloud = true,
+                                )
+                                val encodeRes = EnhancerVideoProcessor.encodeEnhancedFramesToMp4Blocking(
+                                    frames = resultData.enhancedFrames,
+                                    durationMs = cloudSegmentInfo.durationMs,
+                                    fps = rebuildFps,
+                                    targetWidth = targetW,
+                                    targetHeight = targetH,
+                                    destFile = rebuiltVideoOnly,
                                     isCancelled = { cancelRequested },
                                     onProgress = { pct ->
-                                        updateItem(EnhanceQueueStatus.REBUILDING, 85 + (pct / 10), "Finalizing Cloud segment $pct%", usedCloud = true)
+                                        updateItem(
+                                            EnhanceQueueStatus.REBUILDING,
+                                            86 + (pct * 7) / 100,
+                                            "Rebuilding frames ($pct%)...",
+                                            usedCloud = true,
+                                        )
                                     },
                                 )
-                                val tailRawFile = File(appContext.cacheDir, "hf_tail_${item.id}.mp4").also { tempWorkFiles.add(it) }
-                                val tailTrim = EnhancerVideoProcessor.trimClipBlocking(
-                                    context = appContext,
-                                    sourceUri = srcUri,
-                                    startMs = huggingface_config.MAX_CLOUD_DURATION_MS,
-                                    endMs = originalInfo.durationMs,
-                                    destFile = tailRawFile,
-                                    isCancelled = { cancelRequested },
-                                )
-                                val part2Processed = if (tailTrim.isSuccess) {
-                                    EnhancerVideoProcessor.processWithTransformerBlocking(
-                                        context = appContext,
-                                        projectId = "${item.id}_p2",
-                                        videoSourceUri = Uri.fromFile(tailRawFile),
-                                        audioSourceUri = Uri.fromFile(tailRawFile),
-                                        originalInfo = originalInfo.copy(durationMs = originalInfo.durationMs - huggingface_config.MAX_CLOUD_DURATION_MS),
-                                        settings = item.settings,
-                                        isCancelled = { cancelRequested },
-                                        onProgress = {},
-                                    )
-                                } else {
-                                    Result.failure(tailTrim.exceptionOrNull() ?: IllegalStateException("Tail trim failed"))
-                                }
 
-                                if (part1Processed.isSuccess && part2Processed.isSuccess) {
-                                    val p1File = part1Processed.getOrThrow().outputFile.also { tempWorkFiles.add(it) }
-                                    val p2File = part2Processed.getOrThrow().outputFile.also { tempWorkFiles.add(it) }
-                                    val mergedRes = EnhancerVideoProcessor.concatenateSegmentsBlocking(
-                                        context = appContext,
-                                        projectId = item.id,
-                                        segmentFiles = listOf(p1File, p2File),
-                                        originalAudioUri = srcUri,
-                                        totalDurationMs = originalInfo.durationMs,
-                                        targetHeight = item.settings.resolution.targetHeight,
-                                        isCancelled = { cancelRequested },
-                                        onProgress = { pct ->
-                                            updateItem(EnhanceQueueStatus.REBUILDING, 92 + (pct / 15), "Merging 60s Cloud + On-Device tail...", usedCloud = true)
-                                        },
-                                    )
-                                    if (mergedRes.isSuccess) {
-                                        val finalFile = mergedRes.getOrThrow()
-                                        val finalInfo = EnhancerVideoProcessor.probeVideo(appContext, Uri.fromFile(finalFile))
-                                        val thumb = EnhancerVideoProcessor.saveThumbnail(appContext, item.id, Uri.fromFile(finalFile))
-                                        processed = ProcessedEnhancerVideo(
-                                            outputFile = finalFile,
-                                            inputResolution = "${originalInfo.width}x${originalInfo.height}",
-                                            outputResolution = "${finalInfo.width}x${finalInfo.height}",
-                                            durationMs = originalInfo.durationMs,
-                                            framesProcessed = finalInfo.frameCountEstimate,
-                                            detectedFacesCount = part1Processed.getOrThrow().detectedFacesCount,
-                                            thumbnailPath = thumb,
-                                        )
-                                        usedCloudSuccessfully = true
-                                        modelLabelUsed = "${resultData.modelUsed} + LUNA GPU Tail"
-                                    } else {
-                                        cloudFailureReason = "Hugging Face Cloud failed - using On-Device Enhance instead"
-                                    }
+                                if (encodeRes.isFailure) {
+                                    val encErr = encodeRes.exceptionOrNull()?.message ?: "Frame MP4 rebuild failed"
+                                    cloudFailureReason = "${GradioApiMathAndParser.formatCloudError(encErr)} • Hugging Face Cloud failed - using On-Device"
                                 } else {
-                                    cloudFailureReason = "Hugging Face Cloud failed - using On-Device Enhance instead"
+                                    // Combine rebuilt Cloud frames video with ORIGINAL audio + optional slider GL filters
+                                    val cloudSettingsForRebuild = item.settings.copy(
+                                        // Cloud Space already ran upscale & optional GFPGAN; apply only explicit user slider polish + exact target size/audio
+                                        denoise = item.settings.denoise,
+                                        sharpen = item.settings.sharpen,
+                                        colorRestore = item.settings.colorRestore,
+                                        motionDeblur = item.settings.motionDeblur,
+                                    )
+                                    if (isSplit) {
+                                        val part1Processed = EnhancerVideoProcessor.processWithTransformerBlocking(
+                                            context = appContext,
+                                            projectId = "${item.id}_p1",
+                                            videoSourceUri = Uri.fromFile(rebuiltVideoOnly),
+                                            audioSourceUri = srcUri,
+                                            originalInfo = cloudSegmentInfo,
+                                            settings = cloudSettingsForRebuild,
+                                            isCancelled = { cancelRequested },
+                                            onProgress = { pct ->
+                                                updateItem(EnhanceQueueStatus.REBUILDING, 93 + (pct / 30), "Finalizing Cloud audio $pct%", usedCloud = true)
+                                            },
+                                        )
+                                        val tailRawFile = File(appContext.cacheDir, "hf_tail_${item.id}.mp4").also { tempWorkFiles.add(it) }
+                                        val tailTrim = EnhancerVideoProcessor.trimClipBlocking(
+                                            context = appContext,
+                                            sourceUri = srcUri,
+                                            startMs = huggingface_config.MAX_CLOUD_DURATION_MS,
+                                            endMs = originalInfo.durationMs,
+                                            destFile = tailRawFile,
+                                            isCancelled = { cancelRequested },
+                                        )
+                                        val part2Processed = if (tailTrim.isSuccess) {
+                                            EnhancerVideoProcessor.processWithTransformerBlocking(
+                                                context = appContext,
+                                                projectId = "${item.id}_p2",
+                                                videoSourceUri = Uri.fromFile(tailRawFile),
+                                                audioSourceUri = Uri.fromFile(tailRawFile),
+                                                originalInfo = originalInfo.copy(durationMs = originalInfo.durationMs - huggingface_config.MAX_CLOUD_DURATION_MS),
+                                                settings = item.settings,
+                                                isCancelled = { cancelRequested },
+                                                onProgress = {},
+                                            )
+                                        } else {
+                                            Result.failure(tailTrim.exceptionOrNull() ?: IllegalStateException("Tail trim failed"))
+                                        }
+
+                                        if (part1Processed.isSuccess && part2Processed.isSuccess) {
+                                            val p1File = part1Processed.getOrThrow().outputFile.also { tempWorkFiles.add(it) }
+                                            val p2File = part2Processed.getOrThrow().outputFile.also { tempWorkFiles.add(it) }
+                                            val mergedRes = EnhancerVideoProcessor.concatenateSegmentsBlocking(
+                                                context = appContext,
+                                                projectId = item.id,
+                                                segmentFiles = listOf(p1File, p2File),
+                                                originalAudioUri = srcUri,
+                                                totalDurationMs = originalInfo.durationMs,
+                                                targetHeight = item.settings.resolution.targetHeight,
+                                                isCancelled = { cancelRequested },
+                                                onProgress = { pct ->
+                                                    updateItem(EnhanceQueueStatus.REBUILDING, 96 + (pct / 25), "Merging 60s Cloud + On-Device tail...", usedCloud = true)
+                                                },
+                                            )
+                                            if (mergedRes.isSuccess) {
+                                                val finalFile = mergedRes.getOrThrow()
+                                                val finalInfo = EnhancerVideoProcessor.probeVideo(appContext, Uri.fromFile(finalFile))
+                                                val thumb = EnhancerVideoProcessor.saveThumbnail(appContext, item.id, Uri.fromFile(finalFile))
+                                                processed = ProcessedEnhancerVideo(
+                                                    outputFile = finalFile,
+                                                    inputResolution = "${originalInfo.width}x${originalInfo.height}",
+                                                    outputResolution = "${finalInfo.width}x${finalInfo.height}",
+                                                    durationMs = originalInfo.durationMs,
+                                                    framesProcessed = finalInfo.frameCountEstimate,
+                                                    detectedFacesCount = part1Processed.getOrThrow().detectedFacesCount,
+                                                    thumbnailPath = thumb,
+                                                )
+                                                usedCloudSuccessfully = true
+                                                modelLabelUsed = "${resultData.modelUsed} + LUNA GPU Tail"
+                                            } else {
+                                                val mergeErr = mergedRes.exceptionOrNull()?.message ?: "Merge failed"
+                                                cloudFailureReason = "${GradioApiMathAndParser.formatCloudError(mergeErr)} • Hugging Face Cloud failed - using On-Device"
+                                            }
+                                        } else {
+                                            cloudFailureReason = "Cloud Error: Tail segment merge failed • Hugging Face Cloud failed - using On-Device"
+                                        }
+                                    } else {
+                                        val rebuilt = EnhancerVideoProcessor.processWithTransformerBlocking(
+                                            context = appContext,
+                                            projectId = item.id,
+                                            videoSourceUri = Uri.fromFile(rebuiltVideoOnly),
+                                            audioSourceUri = srcUri,
+                                            originalInfo = originalInfo,
+                                            settings = cloudSettingsForRebuild,
+                                            isCancelled = { cancelRequested },
+                                            onProgress = { pct ->
+                                                val overall = 93 + (pct * 7) / 100
+                                                updateItem(EnhanceQueueStatus.REBUILDING, overall, "Muxing original audio ($pct%)", usedCloud = true)
+                                            },
+                                        )
+                                        if (rebuilt.isSuccess) {
+                                            processed = rebuilt.getOrThrow()
+                                            usedCloudSuccessfully = true
+                                            modelLabelUsed = resultData.modelUsed
+                                        } else {
+                                            val rebErr = rebuilt.exceptionOrNull()?.message ?: "Final audio mux failed"
+                                            cloudFailureReason = "${GradioApiMathAndParser.formatCloudError(rebErr)} • Hugging Face Cloud failed - using On-Device"
+                                        }
+                                    }
                                 }
                             } else {
-                                val rebuilt = EnhancerVideoProcessor.processWithTransformerBlocking(
-                                    context = appContext,
-                                    projectId = item.id,
-                                    videoSourceUri = Uri.fromFile(resultData.downloadedFile),
-                                    audioSourceUri = srcUri,
-                                    originalInfo = originalInfo,
-                                    settings = item.settings,
-                                    isCancelled = { cancelRequested },
-                                    onProgress = { pct ->
-                                        val overall = 86 + (pct * 14) / 100
-                                        updateItem(EnhanceQueueStatus.REBUILDING, overall, "Rebuilding MP4 & filters ($pct%)", usedCloud = true)
-                                    },
-                                )
-                                if (rebuilt.isSuccess) {
-                                    processed = rebuilt.getOrThrow()
-                                    usedCloudSuccessfully = true
-                                    modelLabelUsed = resultData.modelUsed
-                                } else {
-                                    cloudFailureReason = "Hugging Face Cloud failed - using On-Device Enhance instead"
-                                }
+                                val exactErr = cloudRes.exceptionOrNull()?.message ?: "Hugging Face Space error"
+                                cloudFailureReason = "${GradioApiMathAndParser.formatCloudError(exactErr)} • Hugging Face Cloud failed - using On-Device"
                             }
-                        } else {
-                            cloudFailureReason = "Hugging Face Cloud failed - using On-Device Enhance instead"
                         }
                     }
                 }
@@ -577,7 +670,11 @@ class LunaEnhancerCoordinator private constructor(context: Context) {
             }
         } finally {
             tempWorkFiles.forEach { file ->
-                runCatching { if (file.exists()) file.delete() }
+                runCatching {
+                    if (file.exists()) {
+                        if (file.isDirectory) file.deleteRecursively() else file.delete()
+                    }
+                }
             }
         }
     }

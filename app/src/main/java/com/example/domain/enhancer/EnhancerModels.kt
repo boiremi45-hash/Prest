@@ -136,6 +136,7 @@ object EnhancerPresets {
 enum class EnhanceQueueStatus(val displayLabel: String, val isTerminal: Boolean) {
     QUEUED("QUEUED", false),
     WAKING_SPACE("WAKING HF SPACE", false),
+    EXTRACTING_FRAMES("EXTRACTING FRAMES", false),
     UPLOADING("UPLOADING", false),
     QUEUED_CLOUD("QUEUED (HF)", false),
     PROCESSING_CLOUD("PROCESSING", false),

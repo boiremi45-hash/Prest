@@ -12,19 +12,27 @@ import java.util.Locale
 object huggingface_config {
     const val SPACE_ID: String = "akhaliq/Real-ESRGAN"
     const val MODEL_UPSCALE: String = "akhaliq/Real-ESRGAN"
+    const val FALLBACK_UPSCALE_SPACE: String = "qingyunyang/Real-ESRGAN"
     const val MODEL_FACE: String = "akhaliq/GFPGAN"
     const val MODEL_RIFE: String = "hzwer/RIFE"
     const val API_TOKEN: String = ""
 
     const val HF_API_BASE_URL: String = "https://huggingface.co"
     const val HF_TOKENS_URL: String = "https://huggingface.co/settings/tokens"
+    const val HF_INFERENCE_SR_URL: String =
+        "https://router.huggingface.co/hf-inference/models/caidas/swin2SR-classical-sr-x2-64"
 
     const val MAX_CLOUD_DURATION_MS: Long = 60_000L
     const val MAX_CLOUD_DIMENSION: Int = 3840
     const val POLL_INTERVAL_MS: Long = 3_000L
     const val MAX_QUEUE_WAIT_MS: Long = 300_000L
+    const val WAKE_POLL_INTERVAL_MS: Long = 5_000L
+    const val WAKE_MAX_WAIT_MS: Long = 120_000L
     const val SLEEP_WAIT_MS: Long = 30_000L
     const val SLEEP_MAX_RETRIES: Int = 2
+    const val MAX_SHORT_CLIP_FRAMES: Int = 48
+    const val SHORT_CLIP_THRESHOLD_MS: Long = 2_500L
+    const val LONG_CLIP_SAMPLE_INTERVAL_MS: Long = 500L
 
     private val SLUG_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
     private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")

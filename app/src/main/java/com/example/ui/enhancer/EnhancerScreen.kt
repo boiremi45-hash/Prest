@@ -431,6 +431,58 @@ fun EnhancerScreen(
                 }
             }
 
+            // Live active Cloud / On-Device status card (always visible regardless of active sub-tab)
+            val activeQueueItem = queue.firstOrNull { !it.status.isTerminal && it.status != EnhanceQueueStatus.QUEUED }
+            if (activeQueueItem != null) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianSurfaceContainer)
+                            .border(
+                                1.dp,
+                                if (activeQueueItem.mode == EnhancerComputeMode.CLOUD_HF) CyberCyan.copy(alpha = 0.7f) else LunaMint.copy(alpha = 0.7f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(12.dp)
+                            .testTag("enhancer_live_status_card"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${activeQueueItem.status.displayLabel} • ${activeQueueItem.progressPercent}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (activeQueueItem.mode == EnhancerComputeMode.CLOUD_HF) CyberCyan else LunaMint,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            TextButton(
+                                onClick = { coordinator.cancelActiveProcessing() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text("Cancel", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { (activeQueueItem.progressPercent / 100f).coerceIn(0f, 1f) },
+                            color = if (activeQueueItem.mode == EnhancerComputeMode.CLOUD_HF) CyberCyan else LunaMint,
+                            trackColor = ObsidianSurfaceHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = activeQueueItem.fallbackBanner ?: activeQueueItem.statusDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (activeQueueItem.fallbackBanner != null) StudioAmber else Color(0xFFDDE2F2),
+                        )
+                    }
+                }
+            }
+
             // Preview / Before-After Divider Stage
             item {
                 val result = activeResult

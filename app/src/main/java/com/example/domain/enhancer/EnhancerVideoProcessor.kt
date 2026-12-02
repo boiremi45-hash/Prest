@@ -2,14 +2,26 @@ package com.example.domain.enhancer
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.FaceDetector
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.os.Handler
 import android.os.Looper
+import android.view.Surface
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.GlProgram
@@ -32,9 +44,15 @@ import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 data class ProbedVideoInfo(
     val width: Int,
@@ -53,6 +71,12 @@ data class ProcessedEnhancerVideo(
     val framesProcessed: Int,
     val detectedFacesCount: Int,
     val thumbnailPath: String?,
+)
+
+data class ExtractedCloudFrame(
+    val index: Int,
+    val timestampMs: Long,
+    val file: File,
 )
 
 @UnstableApi
@@ -225,7 +249,7 @@ private class EnhancerShaderProgram(
 @UnstableApi
 object EnhancerVideoProcessor {
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     fun probeVideo(context: Context, uri: Uri): ProbedVideoInfo {
         val mmr = MediaMetadataRetriever()
@@ -333,6 +357,347 @@ object EnhancerVideoProcessor {
     private fun makeEven(v: Int): Int {
         val clamped = v.coerceIn(360, 3840)
         return if (clamped % 2 == 0) clamped else clamped - 1
+    }
+
+    /**
+     * Plans frame extraction timestamps for Hugging Face image-based Spaces:
+     * - Clips <= 2.5s (e.g. 2s video): extracts at original FPS up to max 48 frames.
+     * - Longer clips (> 2.5s): extracts 1 frame per 0.5s across the clip.
+     */
+    fun computeCloudFrameTimestampsMs(durationMs: Long, fps: Int): List<Long> {
+        val safeDuration = durationMs.coerceAtLeast(100L)
+        val safeFps = fps.coerceIn(1, 120)
+        val maxEndMs = (safeDuration - 16L).coerceAtLeast(0L)
+        if (safeDuration <= huggingface_config.SHORT_CLIP_THRESHOLD_MS) {
+            val desiredCount = ((safeDuration / 1000.0) * safeFps)
+                .roundToInt()
+                .coerceIn(1, huggingface_config.MAX_SHORT_CLIP_FRAMES)
+            if (desiredCount == 1) return listOf(0L)
+            return (0 until desiredCount).map { idx ->
+                ((idx.toDouble() / (desiredCount - 1).toDouble()) * maxEndMs.toDouble())
+                    .roundToLong()
+                    .coerceIn(0L, maxEndMs)
+            }.distinct().ifEmpty { listOf(0L) }
+        } else {
+            val stepMs = huggingface_config.LONG_CLIP_SAMPLE_INTERVAL_MS
+            val list = mutableListOf<Long>()
+            var t = 0L
+            while (t <= maxEndMs && list.size < 120) {
+                list.add(t)
+                t += stepMs
+            }
+            if (list.isEmpty()) list.add(0L)
+            return list
+        }
+    }
+
+    /**
+     * Extracts JPG frames on-device from the source video at planned timestamps so image Spaces
+     * (like akhaliq/Real-ESRGAN and qingyunyang/Real-ESRGAN) can upscale frame-by-frame.
+     */
+    fun extractFramesAsJpegBlocking(
+        context: Context,
+        sourceUri: Uri,
+        originalInfo: ProbedVideoInfo,
+        outDir: File,
+        isCancelled: () -> Boolean,
+        onProgress: (extractedCount: Int, totalCount: Int) -> Unit,
+    ): Result<List<ExtractedCloudFrame>> {
+        outDir.mkdirs()
+        val timestamps = computeCloudFrameTimestampsMs(originalInfo.durationMs, originalInfo.fps)
+        val mmr = MediaMetadataRetriever()
+        val results = mutableListOf<ExtractedCloudFrame>()
+
+        return try {
+            mmr.setDataSource(context, sourceUri)
+            for ((idx, tsMs) in timestamps.withIndex()) {
+                if (isCancelled()) return Result.failure(IllegalStateException("Cancelled"))
+                val rawBmp = mmr.getFrameAtTime(tsMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: mmr.getFrameAtTime(tsMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: continue
+                val frameFile = File(outDir, String.format(Locale.US, "frame_%04d.jpg", idx + 1))
+                FileOutputStream(frameFile).use { out ->
+                    rawBmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                    out.flush()
+                }
+                if (!rawBmp.isRecycled) rawBmp.recycle()
+                results.add(ExtractedCloudFrame(index = idx, timestampMs = tsMs, file = frameFile))
+                onProgress(idx + 1, timestamps.size)
+            }
+            if (results.isEmpty()) {
+                Result.failure(IllegalStateException("Could not extract any video frames"))
+            } else {
+                Result.success(results)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * Encodes enhanced JPG/PNG frame files into a video-only MP4 matching original FPS,
+     * original duration, and selected target dimensions (width x height, even).
+     */
+    fun encodeEnhancedFramesToMp4Blocking(
+        frames: List<ExtractedCloudFrame>,
+        durationMs: Long,
+        fps: Int,
+        targetWidth: Int,
+        targetHeight: Int,
+        destFile: File,
+        isCancelled: () -> Boolean,
+        onProgress: (Int) -> Unit,
+    ): Result<File> {
+        if (frames.isEmpty()) {
+            return Result.failure(IllegalStateException("No enhanced frames to rebuild"))
+        }
+        val safeW = makeEven(targetWidth)
+        val safeH = makeEven(targetHeight)
+        val safeFps = fps.coerceIn(1, 120)
+        val safeDurationMs = durationMs.coerceAtLeast(250L)
+        val totalOutFrames = ((safeDurationMs / 1000.0) * safeFps).roundToInt().coerceAtLeast(1)
+        val bitrate = when {
+            safeH >= 2160 -> 38_000_000
+            safeH >= 1440 -> 24_000_000
+            safeH >= 1080 -> 16_000_000
+            else -> 10_000_000
+        }
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, safeW, safeH).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+        }
+
+        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val muxer = MediaMuxer(destFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var inputSurface: FrameEncoderEglSurface? = null
+        var videoTrack = -1
+        var muxerStarted = false
+        var cachedSourceIdx = -1
+        var cachedScaledBmp: Bitmap? = null
+
+        fun lookupNearestFrameIndex(sampleMs: Long): Int {
+            var lo = 0
+            var hi = frames.lastIndex
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (frames[mid].timestampMs < sampleMs) lo = mid + 1 else hi = mid
+            }
+            return if (lo > 0 && abs(frames[lo - 1].timestampMs - sampleMs) <= abs(frames[lo].timestampMs - sampleMs)) {
+                lo - 1
+            } else {
+                lo
+            }
+        }
+
+        fun loadScaledBitmap(frameIdx: Int): Bitmap? {
+            if (frameIdx == cachedSourceIdx && cachedScaledBmp != null && !cachedScaledBmp!!.isRecycled) {
+                return cachedScaledBmp
+            }
+            val raw = BitmapFactory.decodeFile(frames[frameIdx].file.absolutePath) ?: return null
+            val scaled = if (raw.width == safeW && raw.height == safeH) {
+                raw
+            } else {
+                Bitmap.createScaledBitmap(raw, safeW, safeH, true).also {
+                    if (!raw.isRecycled) raw.recycle()
+                }
+            }
+            cachedScaledBmp?.let { prev -> if (prev !== scaled && !prev.isRecycled) prev.recycle() }
+            cachedSourceIdx = frameIdx
+            cachedScaledBmp = scaled
+            return scaled
+        }
+
+        return try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            inputSurface = FrameEncoderEglSurface(encoder.createInputSurface(), safeW, safeH)
+            encoder.start()
+            inputSurface.makeCurrent()
+
+            val info = MediaCodec.BufferInfo()
+            val stepNs = (1_000_000_000L / safeFps).coerceAtLeast(8_333_333L)
+
+            fun drain(eos: Boolean) {
+                if (eos) encoder.signalEndOfInputStream()
+                while (true) {
+                    val outIdx = encoder.dequeueOutputBuffer(info, 10_000L)
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        if (!eos) break
+                    } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        videoTrack = muxer.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                    } else if (outIdx >= 0) {
+                        val encBuf = encoder.getOutputBuffer(outIdx)
+                        if (encBuf != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0 && muxerStarted) {
+                            encBuf.position(info.offset)
+                            encBuf.limit(info.offset + info.size)
+                            muxer.writeSampleData(videoTrack, encBuf, info)
+                        }
+                        encoder.releaseOutputBuffer(outIdx, false)
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                    }
+                }
+            }
+
+            for (f in 0 until totalOutFrames) {
+                if (isCancelled()) return Result.failure(IllegalStateException("Cancelled"))
+                val tMs = ((f * 1000.0) / safeFps.toDouble()).roundToLong()
+                val frameIdx = lookupNearestFrameIndex(tMs)
+                val bmp = loadScaledBitmap(frameIdx)
+                    ?: return Result.failure(IllegalStateException("Failed to decode enhanced frame ${frameIdx + 1}"))
+                inputSurface.drawBitmap(bmp)
+                inputSurface.setPresentationTime(f.toLong() * stepNs)
+                inputSurface.swapBuffers()
+                drain(false)
+                onProgress(((f + 1) * 100) / totalOutFrames)
+            }
+            drain(true)
+            if (destFile.exists() && destFile.length() > 2048L) {
+                Result.success(destFile)
+            } else {
+                Result.failure(IllegalStateException("Rebuilt MP4 is empty"))
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            cachedScaledBmp?.let { if (!it.isRecycled) it.recycle() }
+            runCatching { inputSurface?.release() }
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            if (muxerStarted) runCatching { muxer.stop() }
+            runCatching { muxer.release() }
+        }
+    }
+
+    private class FrameEncoderEglSurface(
+        private val surface: Surface,
+        private val width: Int,
+        private val height: Int,
+    ) {
+        private val eglDisplay: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        private val eglContext: EGLContext
+        private val eglSurface: EGLSurface
+        private val program: Int
+        private val texId: Int
+        private val posHandle: Int
+        private val texHandle: Int
+        private val quadBuf: FloatBuffer
+
+        init {
+            val vers = IntArray(2)
+            EGL14.eglInitialize(eglDisplay, vers, 0, vers, 1)
+            val attribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, 0x3142, 1, EGL14.EGL_NONE,
+            )
+            val cfgs = arrayOfNulls<EGLConfig>(1)
+            val num = IntArray(1)
+            EGL14.eglChooseConfig(eglDisplay, attribs, 0, cfgs, 0, 1, num, 0)
+            eglContext = EGL14.eglCreateContext(
+                eglDisplay, cfgs[0], EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0,
+            )
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, cfgs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+
+            val quadData = floatArrayOf(
+                -1f, -1f, 0f, 0f, 1f,
+                1f, -1f, 0f, 1f, 1f,
+                -1f, 1f, 0f, 0f, 0f,
+                1f, 1f, 0f, 1f, 0f,
+            )
+            quadBuf = ByteBuffer.allocateDirect(quadData.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().put(quadData)
+            quadBuf.position(0)
+
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0)
+            texId = ids[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+
+            val vs = compileShader(
+                GLES20.GL_VERTEX_SHADER,
+                """
+                attribute vec4 aPosition;
+                attribute vec2 aTextureCoord;
+                varying vec2 vTextureCoord;
+                void main() {
+                    gl_Position = aPosition;
+                    vTextureCoord = aTextureCoord;
+                }
+                """.trimIndent(),
+            )
+            val fs = compileShader(
+                GLES20.GL_FRAGMENT_SHADER,
+                """
+                precision mediump float;
+                varying vec2 vTextureCoord;
+                uniform sampler2D sTexture;
+                void main() {
+                    gl_FragColor = texture2D(sTexture, vTextureCoord);
+                }
+                """.trimIndent(),
+            )
+            program = GLES20.glCreateProgram().also { p ->
+                GLES20.glAttachShader(p, vs)
+                GLES20.glAttachShader(p, fs)
+                GLES20.glLinkProgram(p)
+                GLES20.glDeleteShader(vs)
+                GLES20.glDeleteShader(fs)
+            }
+            posHandle = GLES20.glGetAttribLocation(program, "aPosition")
+            texHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
+        }
+
+        private fun compileShader(type: Int, src: String): Int = GLES20.glCreateShader(type).also {
+            GLES20.glShaderSource(it, src)
+            GLES20.glCompileShader(it)
+        }
+
+        fun makeCurrent() {
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        }
+
+        fun drawBitmap(bmp: Bitmap) {
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            quadBuf.position(0)
+            GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, 20, quadBuf)
+            GLES20.glEnableVertexAttribArray(posHandle)
+            quadBuf.position(3)
+            GLES20.glVertexAttribPointer(texHandle, 2, GLES20.GL_FLOAT, false, 20, quadBuf)
+            GLES20.glEnableVertexAttribArray(texHandle)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        }
+
+        fun setPresentationTime(nsecs: Long) {
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, nsecs)
+        }
+
+        fun swapBuffers() {
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        }
+
+        fun release() {
+            if (program != 0) runCatching { GLES20.glDeleteProgram(program) }
+            if (texId != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(texId), 0) }
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                EGL14.eglDestroySurface(eglDisplay, eglSurface)
+                EGL14.eglDestroyContext(eglDisplay, eglContext)
+                EGL14.eglTerminate(eglDisplay)
+            }
+            runCatching { surface.release() }
+        }
     }
 
     /**

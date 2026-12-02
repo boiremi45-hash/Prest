@@ -1,14 +1,17 @@
 package com.example.domain
 
 import com.example.domain.enhancer.CloudModelChoice
+import com.example.domain.enhancer.EnhanceQueueStatus
 import com.example.domain.enhancer.EnhanceResolution
 import com.example.domain.enhancer.EnhancerComputeMode
 import com.example.domain.enhancer.EnhancerPresets
+import com.example.domain.enhancer.EnhancerVideoProcessor
 import com.example.domain.enhancer.GradioApiMathAndParser
 import com.example.domain.enhancer.GradioPollStatus
 import com.example.domain.enhancer.huggingface_config
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,6 +21,7 @@ class EnhancerEngineTest {
     fun `huggingface_config matches exact required defaults and empty token`() {
         assertEquals("akhaliq/Real-ESRGAN", huggingface_config.SPACE_ID)
         assertEquals("akhaliq/Real-ESRGAN", huggingface_config.MODEL_UPSCALE)
+        assertEquals("qingyunyang/Real-ESRGAN", huggingface_config.FALLBACK_UPSCALE_SPACE)
         assertEquals("akhaliq/GFPGAN", huggingface_config.MODEL_FACE)
         assertEquals("hzwer/RIFE", huggingface_config.MODEL_RIFE)
         assertEquals("", huggingface_config.API_TOKEN)
@@ -25,8 +29,10 @@ class EnhancerEngineTest {
         assertEquals(60_000L, huggingface_config.MAX_CLOUD_DURATION_MS)
         assertEquals(3_000L, huggingface_config.POLL_INTERVAL_MS)
         assertEquals(300_000L, huggingface_config.MAX_QUEUE_WAIT_MS)
-        assertEquals(30_000L, huggingface_config.SLEEP_WAIT_MS)
-        assertEquals(2, huggingface_config.SLEEP_MAX_RETRIES)
+        assertEquals(5_000L, huggingface_config.WAKE_POLL_INTERVAL_MS)
+        assertEquals(120_000L, huggingface_config.WAKE_MAX_WAIT_MS)
+        assertEquals(48, huggingface_config.MAX_SHORT_CLIP_FRAMES)
+        assertEquals(500L, huggingface_config.LONG_CLIP_SAMPLE_INTERVAL_MS)
     }
 
     @Test
@@ -43,6 +49,10 @@ class EnhancerEngineTest {
         assertTrue(upscale.isSuccess)
         assertEquals("https://akhaliq-real-esrgan.hf.space", upscale.getOrNull())
 
+        val fallback = huggingface_config.resolveSpaceBaseUrl(huggingface_config.FALLBACK_UPSCALE_SPACE)
+        assertTrue(fallback.isSuccess)
+        assertEquals("https://qingyunyang-real-esrgan.hf.space", fallback.getOrNull())
+
         val hfWebUrl = huggingface_config.resolveSpaceBaseUrl("https://huggingface.co/spaces/akhaliq/GFPGAN")
         assertTrue(hfWebUrl.isSuccess)
         assertEquals("https://akhaliq-gfpgan.hf.space", hfWebUrl.getOrNull())
@@ -58,7 +68,7 @@ class EnhancerEngineTest {
     fun `validateHuggingFaceFileUrl validates https hf host`() {
         assertTrue(
             huggingface_config.validateHuggingFaceFileUrl(
-                "https://akhaliq-real-esrgan.hf.space/gradio_api/file=/tmp/out.mp4"
+                "https://akhaliq-real-esrgan.hf.space/gradio_api/file=/tmp/out.png"
             ).isSuccess
         )
         assertTrue(
@@ -70,11 +80,69 @@ class EnhancerEngineTest {
     }
 
     @Test
-    fun `Gradio SSE parser extracts QUEUED PROCESSING SUCCEEDED FAILED and sleeping states`() {
+    fun `computeCloudFrameTimestampsMs samples short clips up to 48 frames and long clips at 0_5s`() {
+        val short24 = EnhancerVideoProcessor.computeCloudFrameTimestampsMs(durationMs = 2_000L, fps = 24)
+        assertEquals(48, short24.size)
+        assertEquals(0L, short24.first())
+        assertTrue(short24.last() <= 2_000L)
+
+        val short60 = EnhancerVideoProcessor.computeCloudFrameTimestampsMs(durationMs = 2_000L, fps = 60)
+        assertEquals(48, short60.size)
+
+        val long10s = EnhancerVideoProcessor.computeCloudFrameTimestampsMs(durationMs = 10_000L, fps = 30)
+        assertEquals(20, long10s.size)
+        assertEquals(0L, long10s[0])
+        assertEquals(500L, long10s[1])
+        assertEquals(9500L, long10s.last())
+    }
+
+    @Test
+    fun `parseHubSpaceStage reads runtime stage cleanly`() {
+        assertEquals("RUNNING", GradioApiMathAndParser.parseHubSpaceStage("""{"id":"akhaliq/Real-ESRGAN","runtime":{"stage":"RUNNING"}}"""))
+        assertEquals("SLEEPING", GradioApiMathAndParser.parseHubSpaceStage("""{"runtime":{"stage":"sleeping"}}"""))
+        assertEquals("BUILDING", GradioApiMathAndParser.parseHubSpaceStage("""{"stage":"BUILDING"}"""))
+        assertEquals("RUNTIME_ERROR", GradioApiMathAndParser.parseHubSpaceStage("""{"runtime":{"stage":"RUNTIME_ERROR"}}"""))
+        assertEquals("UNKNOWN", GradioApiMathAndParser.parseHubSpaceStage("not-json"))
+    }
+
+    @Test
+    fun `parseGradioEndpointPlan extracts endpoint name and parameter defaults`() {
+        val sampleInfo = """
+            {
+              "named_endpoints": {
+                "/inference": {
+                  "parameters": [
+                    {"parameter_name": "img", "component": "Image", "parameter_has_default": false, "parameter_default": null},
+                    {"parameter_name": "version", "component": "Radio", "parameter_has_default": true, "parameter_default": "General"},
+                    {"parameter_name": "scale", "component": "Slider", "parameter_has_default": true, "parameter_default": 4}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val plan = GradioApiMathAndParser.parseGradioEndpointPlan(sampleInfo)
+        assertNotNull(plan)
+        assertEquals("inference", plan!!.endpointName)
+        assertEquals(3, plan.params.size)
+        assertEquals("img", plan.params[0].name)
+        assertEquals("General", plan.params[1].defaultValueText)
+        assertTrue(plan.params[1].isStringDefault)
+        assertEquals(4.0, plan.params[2].defaultNumber)
+    }
+
+    @Test
+    fun `formatCloudError always prefixes Cloud Error once`() {
+        assertEquals("Cloud Error: Space is sleeping", GradioApiMathAndParser.formatCloudError("Space is sleeping"))
+        assertEquals("Cloud Error: Quota exceeded", GradioApiMathAndParser.formatCloudError("Cloud Error: Quota exceeded"))
+        assertEquals("Cloud Error: Unknown Hugging Face error", GradioApiMathAndParser.formatCloudError("  "))
+    }
+
+    @Test
+    fun `Gradio SSE parser extracts QUEUED PROCESSING SUCCEEDED FAILED base64 and sleeping states`() {
         val queued = GradioApiMathAndParser.parseSseResponse(
             "event: generating\ndata: {\"msg\":\"estimation\",\"rank\":2}\n\n"
         )
-        // Because event is generating or data estimation: verify non-terminal or queued/processing
         assertFalse(queued is GradioPollStatus.Failed)
 
         val processing = GradioApiMathAndParser.parseSseResponse(
@@ -85,14 +153,23 @@ class EnhancerEngineTest {
         val complete = GradioApiMathAndParser.parseSseResponse(
             """
             event: complete
-            data: [{"url":"https://akhaliq-real-esrgan.hf.space/gradio_api/file=/tmp/gradio/enhanced.mp4","path":"/tmp/gradio/enhanced.mp4"}]
+            data: [{"url":"https://akhaliq-real-esrgan.hf.space/gradio_api/file=/tmp/gradio/enhanced.png","path":"/tmp/gradio/enhanced.png"}]
             """.trimIndent()
         )
         assertTrue(complete is GradioPollStatus.Succeeded)
         assertEquals(
-            "https://akhaliq-real-esrgan.hf.space/gradio_api/file=/tmp/gradio/enhanced.mp4",
+            "https://akhaliq-real-esrgan.hf.space/gradio_api/file=/tmp/gradio/enhanced.png",
             (complete as GradioPollStatus.Succeeded).outputPathOrUrl,
         )
+
+        val base64Complete = GradioApiMathAndParser.parseSseResponse(
+            """
+            event: complete
+            data: ["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"]
+            """.trimIndent()
+        )
+        assertTrue(base64Complete is GradioPollStatus.Succeeded)
+        assertTrue((base64Complete as GradioPollStatus.Succeeded).outputPathOrUrl.startsWith("data:image/png;base64,"))
 
         val failed = GradioApiMathAndParser.parseSseResponse(
             "event: error\ndata: {\"message\":\"GPU quota exceeded\"}\n\n"
@@ -122,7 +199,9 @@ class EnhancerEngineTest {
         )
         assertEquals(4, EnhanceResolution.K4.realEsrganScale)
         assertEquals(2, EnhanceResolution.P1080.realEsrganScale)
-        assertEquals(EnhancerComputeMode.ON_DEVICE.name, EnhancerComputeMode.ON_DEVICE.name)
+        assertEquals("ON-DEVICE", EnhancerComputeMode.ON_DEVICE.label)
+        assertEquals("WAKING HF SPACE", EnhanceQueueStatus.WAKING_SPACE.displayLabel)
+        assertEquals("EXTRACTING FRAMES", EnhanceQueueStatus.EXTRACTING_FRAMES.displayLabel)
         assertEquals(huggingface_config.MODEL_FACE, CloudModelChoice.GFPGAN.spaceId)
 
         val joined = EnhancerPresets.ALL.joinToString(" ") { "${it.name} ${it.description}" }.uppercase()
