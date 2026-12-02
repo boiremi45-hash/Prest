@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MovieFilter
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -110,6 +111,8 @@ fun HomeScreen(
     onSelectTemplate: (CcPreset) -> Unit,
     onNavigateLibrary: () -> Unit,
     onImportCcClick: () -> Unit,
+    onOpenEnhancer: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val presets = (presetsState as? UiState.Success)?.data.orEmpty()
@@ -154,15 +157,29 @@ fun HomeScreen(
                     LunaCrescentMark(modifier = Modifier.size(26.dp))
                 }
 
-                IconButton(
-                    onClick = onImportCcClick,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FileUpload,
-                        contentDescription = "Add XML CC",
-                        tint = LunaMint,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onImportCcClick,
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FileUpload,
+                            contentDescription = "Add XML CC",
+                            tint = LunaMint,
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                            tint = Color(0xFFD0D5E8),
+                        )
+                    }
                 }
             }
         }
@@ -200,6 +217,57 @@ fun HomeScreen(
                     TemplateCircleItem(
                         preset = preset,
                         onClick = { onSelectTemplate(preset) },
+                    )
+                }
+            }
+        }
+
+        // LUNA Enhancer Featured Entry Card (Cloud AI - Hugging Face & On-Device)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(ObsidianSurfaceHigh, LunaMintContainer)
+                        )
+                    )
+                    .border(1.dp, CyberCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenEnhancer)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("home_enhancer_card"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(CyberCyan, LunaMint))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = ObsidianBackground,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LUNA Enhancer",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Cloud AI (Hugging Face) & On-Device 4K Upscale, Face & Deblur",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFD5E4F0),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

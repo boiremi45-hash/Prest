@@ -74,22 +74,31 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.R
 import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
 import com.example.data.repository.PresetRepository
+import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoExportManager
+import com.example.ui.enhancer.EnhancerScreen
 import com.example.ui.exports.ExportsScreen
 import com.example.ui.home.CreateProjectDialog
 import com.example.ui.home.HomeScreen
 import com.example.ui.library.LibraryScreen
+import com.example.ui.settings.LunaSettingsScreen
 import com.example.ui.studio.StudioScreen
 import com.example.ui.studio.StudioViewModel
+import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.LunaMintContainer
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -103,6 +112,12 @@ data object EditorRoute
 
 @Serializable
 data object ExportsRoute
+
+@Serializable
+data object EnhancerRoute
+
+@Serializable
+data object SettingsRoute
 
 private data class LunaDestination<T : Any>(
     val route: T,
@@ -140,6 +155,12 @@ fun LunaApp() {
 
     var showCreateProjectDialog by remember { mutableStateOf(false) }
 
+    val enhancerCoordinator = remember(context) { LunaEnhancerCoordinator.getInstance(context) }
+    val enhancerBanner by enhancerCoordinator.globalBanner.collectAsStateWithLifecycle()
+    val enhancerFeedback by enhancerCoordinator.statusFeedback.collectAsStateWithLifecycle()
+    val enhancerSavedProjects by enhancerCoordinator.savedProjects.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -152,6 +173,16 @@ fun LunaApp() {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val isInEditor = currentDestination?.hasRoute(EditorRoute::class) == true
+    val isInEnhancer = currentDestination?.hasRoute(EnhancerRoute::class) == true
+    val isInSettings = currentDestination?.hasRoute(SettingsRoute::class) == true
+
+    LaunchedEffect(enhancerFeedback, isInEnhancer) {
+        val msg = enhancerFeedback ?: return@LaunchedEffect
+        if (!isInEnhancer) {
+            snackbarHostState.showSnackbar(msg)
+            enhancerCoordinator.clearStatusFeedback()
+        }
+    }
 
     fun navigateTop(route: Any) {
         if (route is EditorRoute) {
@@ -252,8 +283,8 @@ fun LunaApp() {
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor so timeline tools fit cleanly)
-            if (!useNavigationRail && !isInEditor) {
+            // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor/Enhancer/Settings so workspace fits cleanly)
+            if (!useNavigationRail && !isInEditor && !isInEnhancer && !isInSettings) {
                 LunaBottomBar(
                     destinations = destinations,
                     isSelected = { dest -> currentDestination?.hasRoute(dest.route::class) == true },
@@ -295,46 +326,95 @@ fun LunaApp() {
                 }
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                NavHost(
-                    navController = navController,
-                    startDestination = HomeRoute,
-                    enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None },
-                    popEnterTransition = { EnterTransition.None },
-                    popExitTransition = { ExitTransition.None },
-                ) {
-                    composable<HomeRoute> {
-                        val loadedPresets = (presetsState as? UiState.Success)?.data.orEmpty()
-                        HomeScreen(
-                            presetsState = presetsState,
-                            recentProjects = recentProjects,
-                            showCreateDialog = showCreateProjectDialog,
-                            onDismissCreateDialog = { showCreateProjectDialog = false },
-                            onRequestCreateDialog = { showCreateProjectDialog = true },
-                            onCreateProject = { title, aspect, res, fps ->
-                                showCreateProjectDialog = false
-                                viewModel.createNewProject(title, aspect, res, fps)
-                                navigateTop(EditorRoute)
-                            },
-                            onOpenProject = { proj ->
-                                viewModel.openProjectSummary(proj, loadedPresets, context)
-                                navigateTop(EditorRoute)
-                            },
-                            onDeleteProject = { proj ->
-                                viewModel.deleteProject(proj.id)
-                            },
-                            onSelectTemplate = { preset ->
-                                viewModel.applyPreset(preset)
-                                navigateTop(EditorRoute)
-                            },
-                            onNavigateLibrary = { navigateTop(LibraryRoute) },
-                            onImportCcClick = {
-                                shouldNavigateEditorOnImport = false
-                                xmlCcImportLauncher.launch(arrayOf("*/*"))
-                            },
-                        )
+            Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                if (enhancerBanner.isActive && !isInEnhancer) {
+                    Surface(
+                        color = if (enhancerBanner.usedCloudAi) CyberCyan else LunaMint,
+                        shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                enhancerBanner.completedProjectId?.let { id ->
+                                    enhancerSavedProjects.firstOrNull { it.id == id }?.let { rec ->
+                                        enhancerCoordinator.selectProjectAsActive(rec)
+                                    }
+                                }
+                                enhancerCoordinator.dismissGlobalDoneBanner()
+                                navController.navigate(EnhancerRoute) {
+                                    launchSingleTop = true
+                                }
+                            }
+                            .testTag("global_enhancer_status_pill"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (enhancerBanner.usedCloudAi) Icons.Filled.Cloud else Icons.Filled.Memory,
+                                contentDescription = null,
+                                tint = ObsidianBackground,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(
+                                text = enhancerBanner.pillText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ObsidianBackground,
+                            )
+                        }
                     }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = HomeRoute,
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None },
+                    ) {
+                        composable<HomeRoute> {
+                            val loadedPresets = (presetsState as? UiState.Success)?.data.orEmpty()
+                            HomeScreen(
+                                presetsState = presetsState,
+                                recentProjects = recentProjects,
+                                showCreateDialog = showCreateProjectDialog,
+                                onDismissCreateDialog = { showCreateProjectDialog = false },
+                                onRequestCreateDialog = { showCreateProjectDialog = true },
+                                onCreateProject = { title, aspect, res, fps ->
+                                    showCreateProjectDialog = false
+                                    viewModel.createNewProject(title, aspect, res, fps)
+                                    navigateTop(EditorRoute)
+                                },
+                                onOpenProject = { proj ->
+                                    viewModel.openProjectSummary(proj, loadedPresets, context)
+                                    navigateTop(EditorRoute)
+                                },
+                                onDeleteProject = { proj ->
+                                    viewModel.deleteProject(proj.id)
+                                },
+                                onSelectTemplate = { preset ->
+                                    viewModel.applyPreset(preset)
+                                    navigateTop(EditorRoute)
+                                },
+                                onNavigateLibrary = { navigateTop(LibraryRoute) },
+                                onImportCcClick = {
+                                    shouldNavigateEditorOnImport = false
+                                    xmlCcImportLauncher.launch(arrayOf("*/*"))
+                                },
+                                onOpenEnhancer = {
+                                    navController.navigate(EnhancerRoute) { launchSingleTop = true }
+                                },
+                                onOpenSettings = {
+                                    navController.navigate(SettingsRoute) { launchSingleTop = true }
+                                },
+                            )
+                        }
 
                     composable<EditorRoute> {
                         EditorRouteHost(
@@ -397,7 +477,40 @@ fun LunaApp() {
                             onDeleteExportRecord = { viewModel.deleteExportRecord(it) },
                         )
                     }
+
+                    composable<EnhancerRoute> {
+                        EnhancerScreen(
+                            coordinator = enhancerCoordinator,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTop(HomeRoute)
+                                }
+                            },
+                            onOpenSettings = {
+                                navController.navigate(SettingsRoute) { launchSingleTop = true }
+                            },
+                            onSendToTimeline = { enhancedUri ->
+                                viewModel.selectVideo(context, enhancedUri)
+                                navigateTop(EditorRoute)
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
+                        )
+                    }
+
+                    composable<SettingsRoute> {
+                        LunaSettingsScreen(
+                            coordinator = enhancerCoordinator,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTop(HomeRoute)
+                                }
+                            },
+                        )
+                    }
                 }
+            }
             }
         }
     }

@@ -1,0 +1,192 @@
+package com.example.domain.enhancer
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Encrypts and persists the Hugging Face API token using Android Keystore (AES-256-GCM)
+ * backed by SharedPreferences, alongside non-secret LUNA Enhancer settings and
+ * enhanced project history. Never logs or returns raw tokens to UI telemetry.
+ */
+class SecureTokenStore(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val securePrefs = appContext.getSharedPreferences(PREF_SECURE_NAME, Context.MODE_PRIVATE)
+    private val settingsPrefs = appContext.getSharedPreferences(PREF_SETTINGS_NAME, Context.MODE_PRIVATE)
+    private val projectsFile = File(appContext.filesDir, "luna_enhancer_projects.json")
+    private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
+
+    private val _maskedToken = MutableStateFlow(loadMaskedToken())
+    val maskedToken: StateFlow<String> = _maskedToken.asStateFlow()
+
+    private val _hasToken = MutableStateFlow(!getRawToken().isNullOrBlank())
+    val hasToken: StateFlow<Boolean> = _hasToken.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadAppSettings())
+    val settings: StateFlow<EnhancerAppSettings> = _settings.asStateFlow()
+
+    private val _projects = MutableStateFlow(loadProjectsFromDisk())
+    val projects: StateFlow<List<EnhancedProjectRecord>> = _projects.asStateFlow()
+
+    fun saveToken(rawToken: String): Result<String> {
+        val cleaned = rawToken.trim()
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Token cannot be empty"))
+        }
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(cleaned.toByteArray(Charsets.UTF_8))
+            securePrefs.edit()
+                .putString(KEY_TOKEN_CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(KEY_TOKEN_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .apply()
+            val masked = huggingface_config.maskToken(cleaned)
+            _maskedToken.value = masked
+            _hasToken.value = true
+            masked
+        }
+    }
+
+    fun getRawToken(): String? {
+        val cipherB64 = securePrefs.getString(KEY_TOKEN_CIPHERTEXT, null) ?: return null
+        val ivB64 = securePrefs.getString(KEY_TOKEN_IV, null) ?: return null
+        return runCatching {
+            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+            val cipherBytes = Base64.decode(cipherB64, Base64.NO_WRAP)
+            val key = getOrCreateAesKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    fun deleteToken() {
+        securePrefs.edit()
+            .remove(KEY_TOKEN_CIPHERTEXT)
+            .remove(KEY_TOKEN_IV)
+            .apply()
+        _maskedToken.value = ""
+        _hasToken.value = false
+    }
+
+    fun updateSettings(transform: (EnhancerAppSettings) -> EnhancerAppSettings) {
+        val updated = transform(_settings.value)
+        _settings.value = updated
+        settingsPrefs.edit()
+            .putString(KEY_MODE, updated.mode.name)
+            .putString(KEY_SPACE_ID, updated.spaceId.trim().ifBlank { huggingface_config.SPACE_ID })
+            .putString(KEY_CLOUD_MODEL, updated.cloudModel.name)
+            .apply()
+    }
+
+    fun addProjectRecord(record: EnhancedProjectRecord) {
+        synchronized(this) {
+            val updated = (listOf(record) + _projects.value.filterNot { it.id == record.id }).take(100)
+            _projects.value = updated
+            saveProjectsToDisk(updated)
+        }
+    }
+
+    fun deleteProjectRecord(projectId: String) {
+        synchronized(this) {
+            val target = _projects.value.firstOrNull { it.id == projectId }
+            val updated = _projects.value.filterNot { it.id == projectId }
+            _projects.value = updated
+            saveProjectsToDisk(updated)
+            target?.thumbnailPath?.let { path -> runCatching { File(path).delete() } }
+            target?.enhancedUriString?.takeIf { it.startsWith("file://") }?.let { fileUri ->
+                runCatching {
+                    val path = android.net.Uri.parse(fileUri).path
+                    if (path != null && path.contains("luna_enhancer")) {
+                        File(path).delete()
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearAllProjects() {
+        synchronized(this) {
+            _projects.value.forEach { record ->
+                record.thumbnailPath?.let { runCatching { File(it).delete() } }
+            }
+            _projects.value = emptyList()
+            runCatching { projectsFile.delete() }
+        }
+    }
+
+    private fun loadMaskedToken(): String = huggingface_config.maskToken(getRawToken())
+
+    private fun loadAppSettings(): EnhancerAppSettings {
+        val mode = settingsPrefs.getString(KEY_MODE, null)?.let { raw ->
+            runCatching { EnhancerComputeMode.valueOf(raw) }.getOrNull()
+        } ?: EnhancerComputeMode.ON_DEVICE
+        val space = settingsPrefs.getString(KEY_SPACE_ID, huggingface_config.SPACE_ID)
+            ?.trim()?.ifBlank { huggingface_config.SPACE_ID } ?: huggingface_config.SPACE_ID
+        val cloudModel = settingsPrefs.getString(KEY_CLOUD_MODEL, null)?.let { raw ->
+            runCatching { CloudModelChoice.valueOf(raw) }.getOrNull()
+        } ?: CloudModelChoice.AUTO
+        return EnhancerAppSettings(mode = mode, spaceId = space, cloudModel = cloudModel)
+    }
+
+    private fun loadProjectsFromDisk(): List<EnhancedProjectRecord> {
+        if (!projectsFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<EnhancedProjectRecord>>(projectsFile.readText())
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveProjectsToDisk(list: List<EnhancedProjectRecord>) {
+        runCatching {
+            projectsFile.parentFile?.mkdirs()
+            projectsFile.writeText(json.encodeToString(list))
+        }
+    }
+
+    private fun getOrCreateAesKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "luna_hf_token_aes_key"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_TAG_LENGTH_BITS = 128
+
+        private const val PREF_SECURE_NAME = "luna_enhancer_secure_prefs"
+        private const val PREF_SETTINGS_NAME = "luna_enhancer_prefs"
+        private const val KEY_TOKEN_CIPHERTEXT = "hf_token_cipher"
+        private const val KEY_TOKEN_IV = "hf_token_iv"
+        private const val KEY_MODE = "enhancer_mode"
+        private const val KEY_SPACE_ID = "enhancer_space_id"
+        private const val KEY_CLOUD_MODEL = "enhancer_cloud_model"
+    }
+}
