@@ -431,6 +431,48 @@ class StudioViewModel(
         saveProjectImmediately()
     }
 
+    fun loadAiGeneratedSnapshot(
+        context: Context,
+        title: String,
+        generatedSnapshot: TimelineSnapshot,
+        aspectPreset: AspectPreset = AspectPreset.RATIO_9_16,
+        resolutionLabel: String = "4K",
+        fps: Int = 60,
+    ) {
+        hasModifiedInSession = true
+        val newId = UUID.randomUUID().toString()
+        val state = PersistedProjectState(
+            projectId = newId,
+            title = title.trim().ifBlank { "LUNA AI Edit" },
+            aspectPreset = aspectPreset,
+            resolutionLabel = resolutionLabel,
+            fps = fps,
+            canvasFitMode = CanvasFitMode.FILL,
+            playheadMs = 0L,
+            timelineZoom = 1.15f,
+            customWidth = 1080,
+            customHeight = 1920,
+            thumbnailPath = null,
+            previewQuality = PreviewQuality.AUTO,
+            snapshot = generatedSnapshot,
+        )
+        applyPersistedState(state, context)
+        generatedSnapshot.clips.firstOrNull()?.id?.let { _selectedClipId.value = it }
+        saveProjectImmediately()
+        viewModelScope.launch {
+            val firstUriStr = generatedSnapshot.clips.firstOrNull { !it.effectiveUriString().isNullOrBlank() }?.effectiveUriString()
+            val uri = firstUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (uri != null) {
+                val thumbPath = repository.saveProjectThumbnail(context, newId, uri, 0L)
+                if (thumbPath != null) {
+                    _activeProjectThumbnailPath.value = thumbPath
+                    saveProjectImmediately()
+                }
+            }
+        }
+        _statusMessage.value = "Opened \"${state.title}\" in Timeline"
+    }
+
     fun openProjectSummary(project: LunaProjectSummary, presets: List<CcPreset>, context: Context? = null) {
         hasModifiedInSession = true
         viewModelScope.launch {

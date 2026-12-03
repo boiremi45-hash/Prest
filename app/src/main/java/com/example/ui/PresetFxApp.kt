@@ -82,9 +82,11 @@ import com.example.R
 import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
 import com.example.data.repository.PresetRepository
+import com.example.domain.chateditor.LunaChatEditorCoordinator
 import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoExportManager
+import com.example.ui.chateditor.LunaChatEditorScreen
 import com.example.ui.enhancer.EnhancerScreen
 import com.example.ui.exports.ExportsScreen
 import com.example.ui.home.CreateProjectDialog
@@ -115,6 +117,9 @@ data object ExportsRoute
 
 @Serializable
 data object EnhancerRoute
+
+@Serializable
+data object ChatEditorRoute
 
 @Serializable
 data object SettingsRoute
@@ -156,6 +161,7 @@ fun LunaApp() {
     var showCreateProjectDialog by remember { mutableStateOf(false) }
 
     val enhancerCoordinator = remember(context) { LunaEnhancerCoordinator.getInstance(context) }
+    val chatEditorCoordinator = remember(context) { LunaChatEditorCoordinator.getInstance(context) }
     val enhancerBanner by enhancerCoordinator.globalBanner.collectAsStateWithLifecycle()
     val enhancerFeedback by enhancerCoordinator.statusFeedback.collectAsStateWithLifecycle()
     val enhancerSavedProjects by enhancerCoordinator.savedProjects.collectAsStateWithLifecycle()
@@ -174,6 +180,7 @@ fun LunaApp() {
     val currentDestination = navBackStackEntry?.destination
     val isInEditor = currentDestination?.hasRoute(EditorRoute::class) == true
     val isInEnhancer = currentDestination?.hasRoute(EnhancerRoute::class) == true
+    val isInChatEditor = currentDestination?.hasRoute(ChatEditorRoute::class) == true
     val isInSettings = currentDestination?.hasRoute(SettingsRoute::class) == true
 
     LaunchedEffect(enhancerFeedback, isInEnhancer) {
@@ -283,8 +290,8 @@ fun LunaApp() {
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor/Enhancer/Settings so workspace fits cleanly)
-            if (!useNavigationRail && !isInEditor && !isInEnhancer && !isInSettings) {
+            // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor/Enhancer/ChatEditor/Settings so workspace fits cleanly)
+            if (!useNavigationRail && !isInEditor && !isInEnhancer && !isInChatEditor && !isInSettings) {
                 LunaBottomBar(
                     destinations = destinations,
                     isSelected = { dest -> currentDestination?.hasRoute(dest.route::class) == true },
@@ -407,6 +414,9 @@ fun LunaApp() {
                                     shouldNavigateEditorOnImport = false
                                     xmlCcImportLauncher.launch(arrayOf("*/*"))
                                 },
+                                onOpenChatEditor = {
+                                    navController.navigate(ChatEditorRoute) { launchSingleTop = true }
+                                },
                                 onOpenEnhancer = {
                                     navController.navigate(EnhancerRoute) { launchSingleTop = true }
                                 },
@@ -491,6 +501,31 @@ fun LunaApp() {
                             },
                             onSendToTimeline = { enhancedUri ->
                                 viewModel.selectVideo(context, enhancedUri)
+                                navigateTop(EditorRoute)
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
+                        )
+                    }
+
+                    composable<ChatEditorRoute> {
+                        LunaChatEditorScreen(
+                            coordinator = chatEditorCoordinator,
+                            onNavigateBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateTop(HomeRoute)
+                                }
+                            },
+                            onOpenSettings = {
+                                navController.navigate(SettingsRoute) { launchSingleTop = true }
+                            },
+                            onEditInTimeline = { compiled ->
+                                viewModel.loadAiGeneratedSnapshot(
+                                    context = context,
+                                    title = compiled.suggestedTitle,
+                                    generatedSnapshot = compiled.snapshot,
+                                )
                                 navigateTop(EditorRoute)
                             },
                             onShowMessage = { msg ->

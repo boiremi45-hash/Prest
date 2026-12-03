@@ -35,6 +35,12 @@ class SecureTokenStore(context: Context) {
     private val _hasToken = MutableStateFlow(!getRawToken().isNullOrBlank())
     val hasToken: StateFlow<Boolean> = _hasToken.asStateFlow()
 
+    private val _maskedGeminiKey = MutableStateFlow(maskApiKey(getRawGeminiKey()))
+    val maskedGeminiKey: StateFlow<String> = _maskedGeminiKey.asStateFlow()
+
+    private val _hasGeminiKey = MutableStateFlow(!getRawGeminiKey().isNullOrBlank())
+    val hasGeminiKey: StateFlow<Boolean> = _hasGeminiKey.asStateFlow()
+
     private val _settings = MutableStateFlow(loadAppSettings())
     val settings: StateFlow<EnhancerAppSettings> = _settings.asStateFlow()
 
@@ -65,14 +71,7 @@ class SecureTokenStore(context: Context) {
     fun getRawToken(): String? {
         val cipherB64 = securePrefs.getString(KEY_TOKEN_CIPHERTEXT, null) ?: return null
         val ivB64 = securePrefs.getString(KEY_TOKEN_IV, null) ?: return null
-        return runCatching {
-            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
-            val cipherBytes = Base64.decode(cipherB64, Base64.NO_WRAP)
-            val key = getOrCreateAesKey()
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
-            String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
-        }.getOrNull()
+        return decryptCipherText(cipherB64, ivB64)
     }
 
     fun deleteToken() {
@@ -82,6 +81,53 @@ class SecureTokenStore(context: Context) {
             .apply()
         _maskedToken.value = ""
         _hasToken.value = false
+    }
+
+    fun saveGeminiKey(rawKey: String): Result<String> {
+        val cleaned = rawKey.trim()
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Gemini API key cannot be empty"))
+        }
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
+            val iv = cipher.iv
+            val encrypted = cipher.doFinal(cleaned.toByteArray(Charsets.UTF_8))
+            securePrefs.edit()
+                .putString(KEY_GEMINI_CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(KEY_GEMINI_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .apply()
+            val masked = maskApiKey(cleaned)
+            _maskedGeminiKey.value = masked
+            _hasGeminiKey.value = true
+            masked
+        }
+    }
+
+    fun getRawGeminiKey(): String? {
+        val cipherB64 = securePrefs.getString(KEY_GEMINI_CIPHERTEXT, null) ?: return null
+        val ivB64 = securePrefs.getString(KEY_GEMINI_IV, null) ?: return null
+        return decryptCipherText(cipherB64, ivB64)
+    }
+
+    fun deleteGeminiKey() {
+        securePrefs.edit()
+            .remove(KEY_GEMINI_CIPHERTEXT)
+            .remove(KEY_GEMINI_IV)
+            .apply()
+        _maskedGeminiKey.value = ""
+        _hasGeminiKey.value = false
+    }
+
+    private fun decryptCipherText(cipherB64: String, ivB64: String): String? {
+        return runCatching {
+            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+            val cipherBytes = Base64.decode(cipherB64, Base64.NO_WRAP)
+            val key = getOrCreateAesKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     fun updateSettings(transform: (EnhancerAppSettings) -> EnhancerAppSettings) {
@@ -185,8 +231,19 @@ class SecureTokenStore(context: Context) {
         private const val PREF_SETTINGS_NAME = "luna_enhancer_prefs"
         private const val KEY_TOKEN_CIPHERTEXT = "hf_token_cipher"
         private const val KEY_TOKEN_IV = "hf_token_iv"
+        private const val KEY_GEMINI_CIPHERTEXT = "gemini_api_key_cipher"
+        private const val KEY_GEMINI_IV = "gemini_api_key_iv"
         private const val KEY_MODE = "enhancer_mode"
         private const val KEY_SPACE_ID = "enhancer_space_id"
         private const val KEY_CLOUD_MODEL = "enhancer_cloud_model"
+
+        const val GEMINI_API_KEYS_URL = "https://aistudio.google.com/apikey"
+
+        fun maskApiKey(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.length <= 8) return "****"
+            return "${trimmed.take(4)}****${trimmed.takeLast(4)}"
+        }
     }
 }

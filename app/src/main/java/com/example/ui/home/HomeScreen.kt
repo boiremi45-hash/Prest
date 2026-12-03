@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -111,6 +112,7 @@ fun HomeScreen(
     onSelectTemplate: (CcPreset) -> Unit,
     onNavigateLibrary: () -> Unit,
     onImportCcClick: () -> Unit,
+    onOpenChatEditor: () -> Unit = {},
     onOpenEnhancer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -217,6 +219,57 @@ fun HomeScreen(
                     TemplateCircleItem(
                         preset = preset,
                         onClick = { onSelectTemplate(preset) },
+                    )
+                }
+            }
+        }
+
+        // LUNA AI Chat Editor Featured Entry Card
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF0E3436), ObsidianSurfaceHigh)
+                        )
+                    )
+                    .border(1.dp, LunaMint.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenChatEditor)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("home_chat_editor_card"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ChatBubble,
+                        contentDescription = null,
+                        tint = ObsidianBackground,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LUNA AI Chat Editor",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Describe any football or highlight edit in chat • Auto cuts, FX, CC & 4K",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFD5F2EA),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

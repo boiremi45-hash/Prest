@@ -62,9 +62,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
+import com.example.domain.chateditor.LunaChatAiBrain
 import com.example.domain.enhancer.CloudModelChoice
 import com.example.domain.enhancer.EnhancerComputeMode
 import com.example.domain.enhancer.LunaEnhancerCoordinator
+import com.example.domain.enhancer.SecureTokenStore
 import com.example.domain.enhancer.huggingface_config
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
@@ -91,6 +93,14 @@ fun LunaSettingsScreen(
     val appSettings by coordinator.appSettings.collectAsStateWithLifecycle()
     val maskedToken by coordinator.maskedToken.collectAsStateWithLifecycle()
     val hasToken by coordinator.hasToken.collectAsStateWithLifecycle()
+    val maskedGeminiKey by coordinator.tokenStore.maskedGeminiKey.collectAsStateWithLifecycle()
+    val hasGeminiKey by coordinator.tokenStore.hasGeminiKey.collectAsStateWithLifecycle()
+
+    var geminiInput by remember { mutableStateOf("") }
+    var showGeminiInput by remember { mutableStateOf(false) }
+    var isTestingGemini by remember { mutableStateOf(false) }
+    var geminiResultText by remember { mutableStateOf<String?>(null) }
+    var geminiResultSuccess by remember { mutableStateOf(false) }
 
     var tokenInput by remember { mutableStateOf("") }
     var showTokenInput by remember { mutableStateOf(false) }
@@ -137,7 +147,7 @@ fun LunaSettingsScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "LUNA Enhancer • Hugging Face Cloud & On-Device",
+                    text = "LUNA AI Chat Editor (Gemini) & Enhancer (Hugging Face)",
                     style = MaterialTheme.typography.labelSmall,
                     color = LunaMint,
                 )
@@ -149,7 +159,201 @@ fun LunaSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Section Header
+            // Section Header: LUNA AI CHAT EDITOR (GEMINI)
+            item {
+                Text(
+                    text = "LUNA CHAT EDITOR • GEMINI AI",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = LunaMint,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            item {
+                SettingsCard(
+                    title = "Gemini API Key (Free Tier)",
+                    subtitle = "Model: ${LunaChatAiBrain.MODEL_ID} • Encrypted via Android Keystore",
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ObsidianSurfaceHigh)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (hasGeminiKey) Icons.Filled.CheckCircle else Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = if (hasGeminiKey) LunaMint else StudioAmber,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (hasGeminiKey) "Saved key: $maskedGeminiKey" else "No Gemini key saved (3 basic presets active)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasGeminiKey) LunaMint else StudioAmber,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.Security,
+                            contentDescription = "Keystore Protected",
+                            tint = CyberCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = geminiInput,
+                        onValueChange = { geminiInput = it },
+                        label = { Text("Paste Gemini API Key (AIza...)") },
+                        placeholder = { Text("AIzaSy...") },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiInput) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(onClick = { showGeminiInput = !showGeminiInput }) {
+                                Icon(
+                                    imageVector = if (showGeminiInput) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showGeminiInput) "Hide key" else "Show key",
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_gemini_key_input"),
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                val res = coordinator.tokenStore.saveGeminiKey(geminiInput)
+                                if (res.isSuccess) {
+                                    geminiInput = ""
+                                    showGeminiInput = false
+                                    geminiResultSuccess = true
+                                    geminiResultText = "Saved encrypted Gemini key (${res.getOrNull()})"
+                                } else {
+                                    geminiResultSuccess = false
+                                    geminiResultText = res.exceptionOrNull()?.message
+                                }
+                            },
+                            enabled = geminiInput.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LunaMint,
+                                contentColor = ObsidianBackground,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_save_gemini_button"),
+                        ) {
+                            Text("Save", fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                isTestingGemini = true
+                                geminiResultText = null
+                                scope.launch {
+                                    val keyToTest = geminiInput.trim().takeIf { it.isNotEmpty() }
+                                        ?: coordinator.tokenStore.getRawGeminiKey().orEmpty()
+                                    val testRes = LunaChatAiBrain.testConnection(keyToTest)
+                                    isTestingGemini = false
+                                    geminiResultSuccess = testRes.isSuccess
+                                    geminiResultText = testRes.getOrElse {
+                                        it.message ?: "Connection failed"
+                                    }
+                                }
+                            },
+                            enabled = !isTestingGemini && (hasGeminiKey || geminiInput.isNotBlank()),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .testTag("settings_test_gemini_button"),
+                        ) {
+                            if (isTestingGemini) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CyberCyan,
+                                )
+                            } else {
+                                Text("Test Connection", maxLines = 1)
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                coordinator.tokenStore.deleteGeminiKey()
+                                geminiInput = ""
+                                geminiResultText = "Gemini key removed from Keystore"
+                                geminiResultSuccess = false
+                            },
+                            enabled = hasGeminiKey,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_delete_gemini_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Delete Gemini Key",
+                                tint = if (hasGeminiKey) MaterialTheme.colorScheme.error else Color.Gray,
+                            )
+                        }
+                    }
+
+                    if (!geminiResultText.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = if (geminiResultSuccess) LunaMintContainer else MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = geminiResultText.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (geminiResultSuccess) LunaMint else MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(SecureTokenStore.GEMINI_API_KEYS_URL))
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_get_gemini_link"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.HelpOutline,
+                            contentDescription = null,
+                            tint = CyberCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Get free Gemini key (AI Studio)", color = CyberCyan)
+                    }
+                }
+            }
+
+            // Section Header: LUNA ENHANCER
             item {
                 Text(
                     text = "LUNA ENHANCER",
