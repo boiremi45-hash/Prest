@@ -20,8 +20,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * LUNA AI Brain powered by Gemini Free (`gemini-2.5-flash-lite`) via user-supplied API key
- * stored in Keystore-backed [com.example.domain.enhancer.SecureTokenStore].
+ * LUNA AI Brain powered by Gemini Free (`gemini-3.5-flash-lite`, with automatic fallback
+ * to `gemini-3-flash` and `gemini-2.0-flash`) via user-supplied API key stored in
+ * Keystore-backed [com.example.domain.enhancer.SecureTokenStore].
  *
  * Converts ANY natural language video-editing prompt (and follow-up refinements) into a
  * structured [EditRecipe] JSON without hardcoding a single style, and strictly honors negative
@@ -29,9 +30,18 @@ import kotlin.math.roundToInt
  */
 object LunaChatAiBrain {
 
-    const val MODEL_ID = "gemini-2.5-flash-lite"
-    private const val ENDPOINT_URL =
-        "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_ID:generateContent"
+    const val MODEL_ID = "gemini-3.5-flash-lite"
+    val MODEL_FALLBACK_ORDER = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash",
+        "gemini-2.0-flash",
+    )
+
+    internal fun endpointForModel(modelId: String): String =
+        "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
+
+    internal fun shouldStopTryingFallbacks(httpCode: Int): Boolean =
+        httpCode == 401 || httpCode == 403
 
     private val jsonCodec = Json {
         ignoreUnknownKeys = true
@@ -52,32 +62,54 @@ object LunaChatAiBrain {
         val usedFallbackNotice: String? = null,
     )
 
+    internal fun <T> executeWithModelFallback(
+        models: List<String> = MODEL_FALLBACK_ORDER,
+        attempt: (modelId: String) -> Pair<Int?, Result<T>>,
+    ): Result<T> {
+        var lastError: Throwable? = null
+        for (modelId in models) {
+            val (httpCode, res) = attempt(modelId)
+            if (res.isSuccess) return res
+            lastError = res.exceptionOrNull()
+            if (httpCode != null && shouldStopTryingFallbacks(httpCode)) {
+                break
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("Gemini Error: All fallback models failed"))
+    }
+
     suspend fun testConnection(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
         val cleaned = apiKey.trim()
         if (cleaned.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Gemini API key is empty"))
         }
-        runCatching {
-            val payload = """
-                {
-                  "contents": [{"role":"user","parts":[{"text":"Reply with OK"}]}],
-                  "generationConfig": {"maxOutputTokens": 8, "temperature": 0.0}
-                }
-            """.trimIndent()
-            val req = Request.Builder()
-                .url(ENDPOINT_URL)
-                .header("x-goog-api-key", cleaned)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val errMsg = extractApiErrorMessage(body) ?: "HTTP ${resp.code}"
-                    throw IllegalStateException("Gemini Error: $errMsg")
-                }
-                "Connected to $MODEL_ID"
+        val payload = """
+            {
+              "contents": [{"role":"user","parts":[{"text":"Reply with OK"}]}],
+              "generationConfig": {"maxOutputTokens": 8, "temperature": 0.0}
             }
+        """.trimIndent()
+
+        executeWithModelFallback { modelId ->
+            var code: Int? = null
+            val res = runCatching {
+                val req = Request.Builder()
+                    .url(endpointForModel(modelId))
+                    .header("x-goog-api-key", cleaned)
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    code = resp.code
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = extractApiErrorMessage(body) ?: "HTTP ${resp.code}"
+                        throw IllegalStateException("Gemini Error: $errMsg")
+                    }
+                    "Connected to Gemini ✅"
+                }
+            }
+            code to res
         }
     }
 
@@ -235,26 +267,35 @@ object LunaChatAiBrain {
             )
         )
 
-        val req = Request.Builder()
-            .url(ENDPOINT_URL)
-            .header("x-goog-api-key", apiKey)
-            .post(bodyObj.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        val payloadStr = bodyObj.toString()
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+        return executeWithModelFallback { modelId ->
+            var code: Int? = null
+            val res = runCatching {
+                val req = Request.Builder()
+                    .url(endpointForModel(modelId))
+                    .header("x-goog-api-key", apiKey)
+                    .post(payloadStr.toRequestBody(mediaType))
+                    .build()
 
-        httpClient.newCall(req).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val err = extractApiErrorMessage(rawBody) ?: "HTTP ${resp.code}"
-                throw IllegalStateException(err)
+                httpClient.newCall(req).execute().use { resp ->
+                    code = resp.code
+                    val rawBody = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = extractApiErrorMessage(rawBody) ?: "HTTP ${resp.code}"
+                        throw IllegalStateException(err)
+                    }
+                    val text = extractGeminiTextCandidate(rawBody)
+                        ?: throw IllegalStateException("Empty Gemini response")
+                    parseAndNormalizeRecipeJson(
+                        rawJsonText = text,
+                        userPrompt = userPrompt,
+                        previousRecipe = previousRecipe,
+                    )
+                }
             }
-            val text = extractGeminiTextCandidate(rawBody)
-                ?: throw IllegalStateException("Empty Gemini response")
-            return parseAndNormalizeRecipeJson(
-                rawJsonText = text,
-                userPrompt = userPrompt,
-                previousRecipe = previousRecipe,
-            )
-        }
+            code to res
+        }.getOrThrow()
     }
 
     /**

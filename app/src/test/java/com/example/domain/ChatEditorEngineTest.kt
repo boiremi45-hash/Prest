@@ -201,4 +201,37 @@ class ChatEditorEngineTest {
         assertEquals("AIza****1234", SecureTokenStore.maskApiKey("AIzaSyABCDEFG1234"))
         assertEquals("", SecureTokenStore.maskApiKey("   "))
     }
+
+    @Test
+    fun `gemini primary model and fallback chain try 3_5 then 3 then 2_0`() {
+        assertEquals("gemini-3.5-flash-lite", LunaChatAiBrain.MODEL_ID)
+        assertEquals(
+            listOf("gemini-3.5-flash-lite", "gemini-3-flash", "gemini-2.0-flash"),
+            LunaChatAiBrain.MODEL_FALLBACK_ORDER,
+        )
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            LunaChatAiBrain.endpointForModel(LunaChatAiBrain.MODEL_ID),
+        )
+
+        val tried = mutableListOf<String>()
+        val fallbackResult = LunaChatAiBrain.executeWithModelFallback { modelId ->
+            tried += modelId
+            when (modelId) {
+                "gemini-3.5-flash-lite" -> 404 to Result.failure(IllegalStateException("model not found"))
+                "gemini-3-flash" -> 503 to Result.failure(IllegalStateException("temporarily busy"))
+                else -> 200 to Result.success("Connected to Gemini ✅")
+            }
+        }
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3-flash", "gemini-2.0-flash"), tried)
+        assertEquals("Connected to Gemini ✅", fallbackResult.getOrNull())
+
+        val authStopTried = mutableListOf<String>()
+        val authFail = LunaChatAiBrain.executeWithModelFallback<String> { modelId ->
+            authStopTried += modelId
+            401 to Result.failure(IllegalStateException("API key invalid"))
+        }
+        assertEquals(listOf("gemini-3.5-flash-lite"), authStopTried)
+        assertTrue(authFail.isFailure)
+    }
 }

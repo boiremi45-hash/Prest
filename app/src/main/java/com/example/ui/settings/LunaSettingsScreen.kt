@@ -256,11 +256,12 @@ fun LunaSettingsScreen(
                                 containerColor = LunaMint,
                                 contentColor = ObsidianBackground,
                             ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(0.85f)
                                 .testTag("settings_save_gemini_button"),
                         ) {
-                            Text("Save", fontWeight = FontWeight.Bold)
+                            Text("Save", fontWeight = FontWeight.Bold, softWrap = false, maxLines = 1)
                         }
 
                         OutlinedButton(
@@ -279,8 +280,9 @@ fun LunaSettingsScreen(
                                 }
                             },
                             enabled = !isTestingGemini && (hasGeminiKey || geminiInput.isNotBlank()),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .weight(1.25f)
+                                .weight(1.45f)
                                 .testTag("settings_test_gemini_button"),
                         ) {
                             if (isTestingGemini) {
@@ -290,7 +292,7 @@ fun LunaSettingsScreen(
                                     color = CyberCyan,
                                 )
                             } else {
-                                Text("Test Connection", maxLines = 1)
+                                Text("Test Connection", maxLines = 1, softWrap = false)
                             }
                         }
 
