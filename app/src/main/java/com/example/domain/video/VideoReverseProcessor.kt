@@ -85,7 +85,7 @@ object VideoReverseProcessor {
         reverseAudio: Boolean,
         targetWidth: Int,
         targetHeight: Int,
-        minFrameGapUs: Long = 30_000L,
+        minFrameGapUs: Long = 16_667L,
         onProgress: (percent: Int, label: String) -> Unit,
     ): Result<ReverseResult> = withContext(Dispatchers.IO) {
         val workDir = File(context.cacheDir, "rev_tmp_${UUID.randomUUID()}").apply { mkdirs() }
@@ -102,10 +102,10 @@ object VideoReverseProcessor {
             val safeEndMs = trimEndMs.coerceIn(safeStartMs + 200L, srcDurMs)
             val spanDurMs = (safeEndMs - safeStartMs).coerceAtLeast(200L)
 
-            // Cap encoding resolution cleanly at <= 1080p even numbers for fast, reliable MediaCodec surface encoding
+            // Preserve source resolution up to 1080p even dimensions for full quality & duration
             val rawW = targetWidth.takeIf { it > 0 } ?: meta.width.takeIf { it > 0 } ?: 1280
             val rawH = targetHeight.takeIf { it > 0 } ?: meta.height.takeIf { it > 0 } ?: 720
-            val scaleDown = minOf(1f, 1280f / maxOf(rawW, rawH).toFloat())
+            val scaleDown = minOf(1f, 1920f / maxOf(rawW, rawH).toFloat())
             val encW = (((rawW * scaleDown).roundToInt().coerceAtLeast(256)) / 2) * 2
             val encH = (((rawH * scaleDown).roundToInt().coerceAtLeast(256)) / 2) * 2
 
@@ -356,10 +356,10 @@ object VideoReverseProcessor {
         outputFile: File,
         onEncodeProgress: (Float) -> Unit,
     ) {
-        val encFps = if (totalDurationMs <= 650L && frameFiles.size > 16) 60 else 30
+        val encFps = ((frameFiles.size * 1_000L) / totalDurationMs.coerceAtLeast(100L)).toInt().coerceIn(24, 60)
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 6).coerceIn(2_000_000, 14_000_000))
+            setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 8).coerceIn(3_000_000, 18_000_000))
             setInteger(MediaFormat.KEY_FRAME_RATE, encFps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
@@ -379,7 +379,6 @@ object VideoReverseProcessor {
             val totalNs = totalDurationMs.coerceAtLeast(200L) * 1_000_000L
             val reversed = frameFiles.asReversed()
             val count = reversed.size
-            val stepNs = (totalNs / count.coerceAtLeast(1)).coerceAtLeast(8_333_333L)
             val bufferInfo = MediaCodec.BufferInfo()
 
             fun drainEncoder(endOfStream: Boolean) {
@@ -407,9 +406,9 @@ object VideoReverseProcessor {
                 }
             }
 
-            reversed.forEachIndexed { idx, file ->
-                val rawBmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@forEachIndexed
-                val sizedBmp = if (rawBmp.width != width || rawBmp.height != height) {
+            fun loadSizedBitmap(file: File): Bitmap? {
+                val rawBmp = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+                return if (rawBmp.width != width || rawBmp.height != height) {
                     val canvasBmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                     val c = Canvas(canvasBmp)
                     c.drawBitmap(rawBmp, null, Rect(0, 0, width, height), null)
@@ -418,14 +417,33 @@ object VideoReverseProcessor {
                 } else {
                     rawBmp
                 }
+            }
+
+            var lastPtsNs = 0L
+            reversed.forEachIndexed { idx, file ->
+                val sizedBmp = loadSizedBitmap(file) ?: return@forEachIndexed
+                val ptsNs = if (count <= 1) 0L else ((idx.toLong() * totalNs) / count.toLong()).coerceAtLeast(lastPtsNs + 1_000L).let {
+                    if (idx == 0) 0L else it
+                }
+                lastPtsNs = ptsNs
                 inputSurface.drawBitmap(sizedBmp)
                 sizedBmp.recycle()
-                inputSurface.setPresentationTime(idx * stepNs)
+                inputSurface.setPresentationTime(ptsNs)
                 inputSurface.swapBuffers()
                 drainEncoder(false)
                 onEncodeProgress((idx + 1).toFloat() / count.toFloat())
             }
-            // Write final anchor frame slightly before end so last timestamp covers full clip duration cleanly
+            // Anchor final frame cleanly to preserve full clip duration
+            val endAnchorNs = (totalNs - 16_667_000L).coerceAtLeast(lastPtsNs + 8_333_333L)
+            if (reversed.isNotEmpty() && totalNs > 220_000_000L && endAnchorNs > lastPtsNs + 12_000_000L) {
+                loadSizedBitmap(reversed.last())?.let { tailBmp ->
+                    inputSurface.drawBitmap(tailBmp)
+                    tailBmp.recycle()
+                    inputSurface.setPresentationTime(endAnchorNs)
+                    inputSurface.swapBuffers()
+                    drainEncoder(false)
+                }
+            }
             drainEncoder(true)
             inputSurface.release()
         } finally {

@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -923,18 +925,25 @@ fun CapCutTimelineArea(
                                                             ) {
                                                                 if (clip.smoothReverseRole != SmoothReverseRole.NONE) {
                                                                     Icon(
-                                                                        imageVector = Icons.Filled.AutoAwesome,
-                                                                        contentDescription = "Smooth Reverse",
+                                                                        imageVector = Icons.Filled.Repeat,
+                                                                        contentDescription = "Boomerang",
                                                                         tint = if (clip.smoothReverseRole == SmoothReverseRole.REVERSED) CyberCyan else LunaMint,
+                                                                        modifier = Modifier.size(10.dp),
+                                                                    )
+                                                                } else if (clip.isReversed) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Filled.Restore,
+                                                                        contentDescription = "Reversed",
+                                                                        tint = CyberCyan,
                                                                         modifier = Modifier.size(10.dp),
                                                                     )
                                                                 }
                                                                 Text(
                                                                     text = when {
-                                                                        clip.smoothReverseRole == SmoothReverseRole.ORIGINAL -> "Smooth"
-                                                                        clip.smoothReverseRole == SmoothReverseRole.REVERSED -> "Rev Smooth"
+                                                                        clip.smoothReverseRole == SmoothReverseRole.ORIGINAL -> "Boom Fwd"
+                                                                        clip.smoothReverseRole == SmoothReverseRole.REVERSED -> "Boom Rev"
                                                                         clip.isFrozen -> "Freeze"
-                                                                        clip.isReversed -> "REVERSED"
+                                                                        clip.isReversed -> "Reversed"
                                                                         else -> String.format(Locale.US, "%.1fx", clip.speed.effectiveSpeedMultiplier())
                                                                     },
                                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),

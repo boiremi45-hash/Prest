@@ -6,6 +6,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -999,12 +1000,19 @@ data class SmoothReverseConfig(
     val segmentDurationMs: Long = 400L,
     val originalTrimStartMs: Long = 0L,
     val originalTrimEndMs: Long = 8_000L,
+    val loopCount: Int = 1,
 )
 
 @Serializable
 enum class TimesliceMode(val label: String, val badgeLabel: String) {
-    CAPCUT("LUNA Cut Mode", "GHOST TS"),
-    NODE("LUNA Node Mode", "TIME SLICE"),
+    CAPCUT("Ghost Trail", "GHOST TRAIL"),
+    NODE("Timeslice", "TIMESLICE"),
+}
+
+@Serializable
+enum class TimesliceDirection(val label: String) {
+    LEFT_TO_RIGHT("Left → Right"),
+    RIGHT_TO_LEFT("Right → Left"),
 }
 
 @Serializable
@@ -1026,14 +1034,20 @@ data class TimesliceSettings(
     val enabled: Boolean = false,
     val mode: TimesliceMode = TimesliceMode.NODE,
     val previewEnabled: Boolean = true,
-    // Node Mode ("Time Slice") exact defaults: 5 slices, 0 deg angle, 2 frame interval, 25 frame offset, 0.10 feather
-    val sliceCount: Int = 5,                   // 1 .. 10
-    val sliceAngleDeg: Float = 0f,             // 0 .. 360 (0 = vertical, 90 = horizontal)
-    val frameInterval: Int = 2,                // 0 .. 10 frames between slices
-    val frameOffset: Int = 25,                 // 0 .. 100 starting offset in frames
-    val sliceFeather: Float = 0.10f,           // 0.00 .. 1.00 (0 = sharp edges, default 0.10)
-    val animate: Boolean = false,              // OFF = static slices, ON = Frame Offset increases over time
-    // LUNA Cut Mode ("Easy / Ghost") parameters — strictly clamped & locked defaults
+    // Real Timeslice: freeze frame at playhead, split into 3/5/7 vertical slices, slide in cleanly
+    val sliceCount: Int = 5,                   // 1 .. 10 (quick presets: 3, 5, 7)
+    val sliceAngleDeg: Float = 0f,             // 0 .. 360 (0 = vertical slices)
+    val freezeAtLocalMs: Long = 0L,            // Clip-local timestamp of the frozen frame
+    val sliceDurationSec: Float = 0.60f,       // 0.40s .. 1.20s per slice slide-in duration
+    val intervalMs: Int = 80,                  // 0 .. 200ms stagger interval between consecutive slices
+    val sliceOffset: Float = 0.55f,            // 0.10 .. 1.00 normalized starting vertical slide offset
+    val direction: TimesliceDirection = TimesliceDirection.LEFT_TO_RIGHT,
+    // Legacy fields kept with clean defaults for JSON compatibility
+    val frameInterval: Int = 2,
+    val frameOffset: Int = 25,
+    val sliceFeather: Float = 0.0f,            // 0.00 = crisp edges, NO ghost blur
+    val animate: Boolean = true,
+    // Ghost Trail + Stretch Left filter parameters (renamed from LUNA Cut Mode)
     val capcutAmount: Float = 35f,             // 0 .. 100 (default 35)
     val capcutSpeed: Float = 60f,              // 0 .. 100 (default 60)
     val capcutRotateDeg: Float = 15f,          // -20 .. +20 (default 15)
@@ -1048,6 +1062,9 @@ data class TimesliceSettings(
 
     fun clampedSliceCount(): Int = sliceCount.coerceIn(1, 10)
     fun clampedAngleDeg(): Float = sliceAngleDeg.coerceIn(0f, 360f)
+    fun clampedSliceDurationSec(): Float = sliceDurationSec.coerceIn(0.4f, 1.2f)
+    fun clampedIntervalMs(): Int = intervalMs.coerceIn(0, 200)
+    fun clampedSliceOffset(): Float = sliceOffset.coerceIn(0.10f, 1.0f)
     fun clampedFrameInterval(): Int = frameInterval.coerceIn(0, 10)
     fun clampedFrameOffset(): Int = frameOffset.coerceIn(0, 100)
     fun clampedFeather(): Float = sliceFeather.coerceIn(0f, 1f)
@@ -1055,6 +1072,29 @@ data class TimesliceSettings(
     fun clampedCapCutSpeed(): Float = capcutSpeed.coerceIn(0f, 100f)
     fun clampedCapCutRotateDeg(): Float = capcutRotateDeg.coerceIn(-20f, 20f)
     fun clampedCapCutStretchSec(): Float = capcutStretchDurationSec.coerceIn(0.3f, 0.5f)
+
+    fun evaluateSliceSlideProgress(timelineLocalMs: Long, sliceIndex: Int): Float {
+        val count = clampedSliceCount()
+        val idx = sliceIndex.coerceIn(0, count - 1)
+        val order = if (direction == TimesliceDirection.RIGHT_TO_LEFT) {
+            (count - 1 - idx).coerceAtLeast(0)
+        } else {
+            idx
+        }
+        val triggerMs = freezeAtLocalMs.coerceAtLeast(0L)
+        val sliceStartMs = triggerMs + order.toLong() * clampedIntervalMs().toLong()
+        val durMs = (clampedSliceDurationSec() * 1000f).roundToInt().coerceAtLeast(100)
+        if (timelineLocalMs <= sliceStartMs) return 0f
+        if (timelineLocalMs >= sliceStartMs + durMs) return 1f
+        val linear = (timelineLocalMs - sliceStartMs).toFloat() / durMs.toFloat()
+        val inv = 1f - linear
+        return (1f - inv * inv * inv).coerceIn(0f, 1f)
+    }
+
+    fun evaluateSliceDisplacementFraction(timelineLocalMs: Long, sliceIndex: Int): Float {
+        val progress = evaluateSliceSlideProgress(timelineLocalMs, sliceIndex)
+        return (1f - progress) * clampedSliceOffset()
+    }
 
     fun effectiveOffsetFrames(elapsedMs: Long, fps: Float = 30f): Float {
         val base = clampedFrameOffset().toFloat()
@@ -1064,12 +1104,6 @@ data class TimesliceSettings(
         return base + elapsedSec * (safeFps * 0.45f)
     }
 
-    /**
-     * LUNA Node Time Slice sampler:
-     * For output frame at baseTimeMs (T), for slice i (0..Count-1),
-     * samples T + (i * Frame Interval + effectiveOffsetFrames) * frameDurationMs.
-     * Wraps modulo clip span if past clipEndMs so all N slices stay distinct even on short clips.
-     */
     fun sampleNodeTimeMs(
         baseTimeMs: Long,
         sliceIndex: Int,
@@ -1079,31 +1113,33 @@ data class TimesliceSettings(
     ): Long {
         val safeStart = clipStartMs.coerceAtLeast(0L)
         val safeEnd = clipEndMs.coerceAtLeast(safeStart)
-        val spanMs = safeEnd - safeStart
-        if (spanMs <= 16L) return safeStart
-
-        val safeFps = fps.coerceIn(12f, 120f)
-        val frameMs = 1000f / safeFps
-        val idx = sliceIndex.coerceIn(0, clampedSliceCount() - 1)
-        val elapsedMs = (baseTimeMs - safeStart).coerceAtLeast(0L)
-        val totalOffsetFrames = idx * clampedFrameInterval().toFloat() + effectiveOffsetFrames(elapsedMs, safeFps)
-        val rawMs = baseTimeMs + (totalOffsetFrames * frameMs).toLong()
-        if (rawMs <= safeEnd) return rawMs.coerceAtLeast(safeStart)
-        val wrapped = ((rawMs - safeStart) % spanMs) + safeStart
-        return wrapped.coerceIn(safeStart, safeEnd)
+        val freezeSourceMs = (safeStart + freezeAtLocalMs.coerceAtLeast(0L)).coerceIn(safeStart, safeEnd)
+        return freezeSourceMs
     }
 
     companion object {
-        fun viralNodePreset(previewEnabled: Boolean = true, animate: Boolean = false): TimesliceSettings =
+        fun viralNodePreset(
+            previewEnabled: Boolean = true,
+            animate: Boolean = true,
+            freezeAtLocalMs: Long = 0L,
+            sliceCount: Int = 5,
+            sliceDurationSec: Float = 0.60f,
+            intervalMs: Int = 80,
+            sliceOffset: Float = 0.55f,
+            direction: TimesliceDirection = TimesliceDirection.LEFT_TO_RIGHT,
+        ): TimesliceSettings =
             TimesliceSettings(
                 enabled = true,
                 mode = TimesliceMode.NODE,
                 previewEnabled = previewEnabled,
-                sliceCount = 5,
+                sliceCount = sliceCount.coerceIn(1, 10),
                 sliceAngleDeg = 0f,
-                frameInterval = 2,
-                frameOffset = 25,
-                sliceFeather = 0.10f,
+                freezeAtLocalMs = freezeAtLocalMs.coerceAtLeast(0L),
+                sliceDurationSec = sliceDurationSec.coerceIn(0.4f, 1.2f),
+                intervalMs = intervalMs.coerceIn(0, 200),
+                sliceOffset = sliceOffset.coerceIn(0.10f, 1.0f),
+                direction = direction,
+                sliceFeather = 0f,
                 animate = animate,
             )
     }

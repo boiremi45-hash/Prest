@@ -34,6 +34,8 @@ import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1287,10 +1289,10 @@ fun ReverseClipsSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
                 modifier = Modifier.fillMaxWidth().testTag("smooth_reverse_from_sheet_button"),
             ) {
-                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Smooth Reverse (10x → 0.1x ⇄ Reversed)",
+                    text = "Boomerang (Forward → Reverse → Forward)",
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1337,11 +1339,8 @@ fun SmoothReverseSettingsSheet(
 ) {
     val groupId = clip.smoothReverseGroupId
     val initCfg = clip.smoothReverseConfig ?: SmoothReverseConfig(segmentDurationMs = clip.baseDurationMs())
-    var zoomPct by remember(clip.id, initCfg) { androidx.compose.runtime.mutableFloatStateOf(initCfg.zoomPercent) }
-    var startSpeed by remember(clip.id, initCfg) { androidx.compose.runtime.mutableFloatStateOf(initCfg.startSpeed) }
-    var endSpeed by remember(clip.id, initCfg) { androidx.compose.runtime.mutableFloatStateOf(initCfg.endSpeed) }
-    var segMs by remember(clip.id, initCfg) { androidx.compose.runtime.mutableFloatStateOf(initCfg.segmentDurationMs.toFloat()) }
-    val maxSegMs = (initCfg.originalTrimEndMs - initCfg.originalTrimStartMs).coerceIn(500L, 1_500L).toFloat()
+    var loopCount by remember(clip.id, initCfg) { mutableIntStateOf(initCfg.loopCount.coerceIn(1, 5)) }
+    val segDurSec = initCfg.segmentDurationMs.coerceAtLeast(clip.baseDurationMs()) / 1000f
 
     Column(
         modifier = Modifier
@@ -1352,14 +1351,12 @@ fun SmoothReverseSettingsSheet(
             .testTag("smooth_reverse_settings_sheet"),
     ) {
         SheetHeader(
-            title = "Smooth Auto-Reverse",
+            title = "Boomerang",
             subtitle = String.format(
                 Locale.US,
-                "%.1fx → %.1fx ⇄ %.0f%% Zoom • %.2fs",
-                startSpeed,
-                endSpeed,
-                zoomPct,
-                segMs / 1000f,
+                "Forward → Reverse → Forward • %dx Loop (%.1fs clip)",
+                loopCount,
+                segDurSec,
             ),
             onClose = onClose,
         )
@@ -1367,72 +1364,34 @@ fun SmoothReverseSettingsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            LabeledSlider(
-                label = "Zoom Target",
-                value = zoomPct.coerceIn(100f, 240f),
-                range = 100f..240f,
-                readout = "${zoomPct.roundToInt()}%",
-            ) { nextZoom ->
-                zoomPct = nextZoom.roundToInt().toFloat()
-                if (groupId != null) {
-                    onUpdateConfig(
-                        groupId,
-                        initCfg.copy(
-                            zoomPercent = zoomPct,
-                            startSpeed = startSpeed,
-                            endSpeed = endSpeed,
-                            segmentDurationMs = segMs.roundToInt().toLong(),
+            Text(
+                text = "Loop Count (keeps full clip duration, 1x speed)",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextSecondary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                (1..5).forEach { count ->
+                    FilterChip(
+                        selected = loopCount == count,
+                        onClick = {
+                            loopCount = count
+                            if (groupId != null) {
+                                onUpdateConfig(groupId, initCfg.copy(loopCount = count))
+                            }
+                        },
+                        label = { Text("${count}x", fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = LunaMintContainer,
+                            selectedLabelColor = LunaMint,
                         ),
+                        modifier = Modifier.testTag("boomerang_loop_$count"),
                     )
                 }
-            }
-            LabeledSlider(
-                label = "Peak Start / Return Speed",
-                value = startSpeed.coerceIn(1f, 10f),
-                range = 1f..10f,
-                readout = String.format(Locale.US, "%.1fx", startSpeed),
-            ) { nextStart ->
-                startSpeed = (nextStart * 10f).roundToInt() / 10f
-                if (groupId != null) {
-                    onUpdateConfig(
-                        groupId,
-                        initCfg.copy(
-                            zoomPercent = zoomPct,
-                            startSpeed = startSpeed,
-                            endSpeed = endSpeed,
-                            segmentDurationMs = segMs.roundToInt().toLong(),
-                        ),
-                    )
-                }
-            }
-            LabeledSlider(
-                label = "Join Slow-Mo Speed",
-                value = endSpeed.coerceIn(0.1f, 1.0f),
-                range = 0.1f..1.0f,
-                readout = String.format(Locale.US, "%.1fx", endSpeed),
-            ) { nextEnd ->
-                endSpeed = (nextEnd * 10f).roundToInt() / 10f
-                if (groupId != null) {
-                    onUpdateConfig(
-                        groupId,
-                        initCfg.copy(
-                            zoomPercent = zoomPct,
-                            startSpeed = startSpeed,
-                            endSpeed = endSpeed,
-                            segmentDurationMs = segMs.roundToInt().toLong(),
-                        ),
-                    )
-                }
-            }
-            LabeledSlider(
-                label = "Segment Length (source)",
-                value = segMs.coerceIn(200f, maxSegMs),
-                range = 200f..maxSegMs,
-                readout = String.format(Locale.US, "%.2fs", segMs / 1000f),
-            ) { nextLen ->
-                segMs = ((nextLen / 20f).roundToInt() * 20).toFloat().coerceIn(200f, maxSegMs)
             }
 
             Row(
@@ -1451,22 +1410,14 @@ fun SmoothReverseSettingsSheet(
                 Button(
                     onClick = {
                         if (groupId != null) {
-                            onUpdateConfig(
-                                groupId,
-                                initCfg.copy(
-                                    zoomPercent = zoomPct,
-                                    startSpeed = startSpeed,
-                                    endSpeed = endSpeed,
-                                    segmentDurationMs = segMs.roundToInt().toLong(),
-                                ),
-                            )
+                            onUpdateConfig(groupId, initCfg.copy(loopCount = loopCount))
                         }
                         onClose()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
                     modifier = Modifier.weight(1f).testTag("smooth_reverse_apply_button"),
                 ) {
-                    Text("Apply Changes", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Done", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

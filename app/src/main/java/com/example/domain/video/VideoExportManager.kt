@@ -372,7 +372,6 @@ class VideoExportManager(private val context: Context) {
                         !clip.isMuted &&
                         !clip.isFrozen &&
                         (!clip.isReversed || clip.reverseAudio) &&
-                        clip.smoothReverseRole != com.example.data.model.SmoothReverseRole.REVERSED &&
                         (clip.volumePercent > 0 || clip.volumeKeyframes.isNotEmpty())
                 }
                 .groupBy { it.trackIndex }

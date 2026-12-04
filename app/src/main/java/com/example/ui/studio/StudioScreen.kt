@@ -292,6 +292,7 @@ fun StudioScreen(
     onDeleteEffect: (String) -> Unit,
     onApplyCapCutTimeslice: () -> Unit,
     onApplyNodeTimeslice: () -> Unit,
+    onSetTimesliceFreezeAtPlayhead: () -> Unit = {},
     onUpdateTimeslice: (TimesliceSettings, Boolean) -> Unit,
     onToggleTimeslicePreview: () -> Unit,
     onRemoveTimeslice: () -> Unit,
@@ -2027,6 +2028,7 @@ fun StudioScreen(
             onDeleteEffect = onDeleteEffect,
             onApplyCapCutTimeslice = onApplyCapCutTimeslice,
             onApplyNodeTimeslice = onApplyNodeTimeslice,
+            onSetTimesliceFreezeAtPlayhead = onSetTimesliceFreezeAtPlayhead,
             onUpdateTimeslice = onUpdateTimeslice,
             onToggleTimeslicePreview = onToggleTimeslicePreview,
             onRemoveTimeslice = onRemoveTimeslice,
@@ -2280,6 +2282,7 @@ private fun StudioBottomPanelHost(
     onDeleteEffect: (String) -> Unit,
     onApplyCapCutTimeslice: () -> Unit,
     onApplyNodeTimeslice: () -> Unit,
+    onSetTimesliceFreezeAtPlayhead: () -> Unit = {},
     onUpdateTimeslice: (TimesliceSettings, Boolean) -> Unit,
     onToggleTimeslicePreview: () -> Unit,
     onRemoveTimeslice: () -> Unit,
@@ -2894,6 +2897,7 @@ private fun StudioBottomPanelHost(
             clip = activeClip,
             onApplyCapCutMode = onApplyCapCutTimeslice,
             onApplyNodeMode = onApplyNodeTimeslice,
+            onSetFreezeAtPlayhead = onSetTimesliceFreezeAtPlayhead,
             onUpdateTimeslice = onUpdateTimeslice,
             onTogglePreview = onToggleTimeslicePreview,
             isCapCutLooping = isCapCutLooping,
@@ -3342,6 +3346,11 @@ private fun V1TimesliceAndPunchOverlay(
         val locMs = (livePlayheadMsState.value - (activeSpan?.startMs ?: 0L))
             .coerceIn(0L, previewClip.timelineDurationMs())
         val srcMs = effTrimStart + timelineToSourceMediaMs(previewClip, locMs, previewSpanDur)
+        val freezeSrcMs = effTrimStart + timelineToSourceMediaMs(
+            previewClip,
+            previewClip.timeslice.freezeAtLocalMs.coerceIn(0L, previewClip.timelineDurationMs()),
+            previewSpanDur,
+        )
         if (tick >= 0) {
             drawIntoCanvas { canvas ->
                 TimesliceCompositor.drawTimesliceFrame(
@@ -3354,6 +3363,8 @@ private fun V1TimesliceAndPunchOverlay(
                     settings = previewClip.timeslice,
                     fps = projectFps.toFloat(),
                     fitMode = canvasFitMode,
+                    timelineLocalMs = locMs,
+                    freezeSourceMsOverride = freezeSrcMs,
                     frameProvider = { reqMs -> timeslicePool.getNearestBitmap(reqMs) },
                 )
             }
@@ -3996,6 +4007,11 @@ private fun UpperVideoTrackPreviewLayer(
                     val tick = timesliceCacheTick
                     val loc = (livePlayheadMsState.value - activeSpan.startMs).coerceIn(0L, fallbackClip.timelineDurationMs())
                     val curSrcMs = effStart + timelineToSourceMediaMs(fallbackClip, loc, spanDur)
+                    val freezeSrcMs = effStart + timelineToSourceMediaMs(
+                        fallbackClip,
+                        fallbackClip.timeslice.freezeAtLocalMs.coerceIn(0L, fallbackClip.timelineDurationMs()),
+                        spanDur,
+                    )
                     if (tick >= 0) {
                         drawIntoCanvas { canvas ->
                             TimesliceCompositor.drawTimesliceFrame(
@@ -4008,6 +4024,8 @@ private fun UpperVideoTrackPreviewLayer(
                                 settings = fallbackClip.timeslice,
                                 fps = projectFps.toFloat(),
                                 fitMode = canvasFitMode,
+                                timelineLocalMs = loc,
+                                freezeSourceMsOverride = freezeSrcMs,
                                 frameProvider = { reqMs -> timeslicePool.getNearestBitmap(reqMs) },
                             )
                         }

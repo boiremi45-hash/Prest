@@ -631,7 +631,8 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onSetEffectObjectTarget: (String, Boolean) -> Unit = viewModel::setEffectObjectTarget
     val onDeleteEffect: (String) -> Unit = viewModel::removeEffectLayer
     val onApplyCapCutTimeslice: () -> Unit = viewModel::applyCapCutTimeslice
-    val onApplyNodeTimeslice: () -> Unit = viewModel::applyNodeTimeslice
+    val onApplyNodeTimeslice: () -> Unit = { viewModel.applyNodeTimeslice() }
+    val onSetTimesliceFreezeAtPlayhead: () -> Unit = viewModel::setTimesliceFreezeAtPlayhead
     val onUpdateTimeslice: (com.example.data.model.TimesliceSettings, Boolean) -> Unit = viewModel::updateTimesliceSettings
     val onToggleTimeslicePreview: () -> Unit = viewModel::toggleTimeslicePreview
     val onRemoveTimeslice: () -> Unit = viewModel::removeTimeslice
@@ -957,6 +958,7 @@ private fun EditorRouteHost(
         onDeleteEffect = bindings.onDeleteEffect,
         onApplyCapCutTimeslice = bindings.onApplyCapCutTimeslice,
         onApplyNodeTimeslice = bindings.onApplyNodeTimeslice,
+        onSetTimesliceFreezeAtPlayhead = bindings.onSetTimesliceFreezeAtPlayhead,
         onUpdateTimeslice = bindings.onUpdateTimeslice,
         onToggleTimeslicePreview = bindings.onToggleTimeslicePreview,
         onRemoveTimeslice = bindings.onRemoveTimeslice,

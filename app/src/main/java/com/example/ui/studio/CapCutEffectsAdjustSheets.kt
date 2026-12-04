@@ -74,6 +74,7 @@ import com.example.data.model.CcPreset
 import com.example.data.model.ClipAnimationType
 import com.example.data.model.EffectMainTab
 import com.example.data.model.EffectSubCategory
+import com.example.data.model.TimesliceDirection
 import com.example.data.model.TimesliceMode
 import com.example.data.model.TimesliceSettings
 import com.example.data.model.TransitionSpec
@@ -851,6 +852,7 @@ fun TimesliceToolSheet(
     clip: VideoClipSegment,
     onApplyCapCutMode: () -> Unit,
     onApplyNodeMode: () -> Unit,
+    onSetFreezeAtPlayhead: () -> Unit = {},
     onUpdateTimeslice: (TimesliceSettings, Boolean) -> Unit,
     onTogglePreview: () -> Unit,
     isCapCutLooping: Boolean = false,
@@ -897,7 +899,7 @@ fun TimesliceToolSheet(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Timeslice",
+                        text = if (localSettings.isCapCutModeActive()) "Ghost Trail" else "Timeslice",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                     )
@@ -916,7 +918,7 @@ fun TimesliceToolSheet(
                     }
                 }
                 Text(
-                    text = "${clip.displayName} • ${String.format(Locale.US, "%.1fs", clipDurSec)} (Choose Mode 1 or Mode 2)",
+                    text = "${clip.displayName} • ${String.format(Locale.US, "%.1fs", clipDurSec)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -935,25 +937,25 @@ fun TimesliceToolSheet(
             }
         }
 
-        // 2 Mode Selection Cards: CapCut Mode + Node Mode
+        // 2 Separate Cards: Ghost Trail filter/transition vs Real Timeslice (Freeze Frame + Vertical Slices)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val capcutSelected = localSettings.isCapCutModeActive()
+            val ghostSelected = localSettings.isCapCutModeActive()
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (capcutSelected) ElectricViolet.copy(alpha = 0.22f)
+                        if (ghostSelected) ElectricViolet.copy(alpha = 0.22f)
                         else ObsidianSurfaceContainer
                     )
                     .border(
-                        width = if (capcutSelected) 1.5.dp else 1.dp,
-                        color = if (capcutSelected) ElectricViolet else OutlineSubtle,
+                        width = if (ghostSelected) 1.5.dp else 1.dp,
+                        color = if (ghostSelected) ElectricViolet else OutlineSubtle,
                         shape = RoundedCornerShape(14.dp),
                     )
                     .clickable(onClick = onApplyCapCutMode)
@@ -967,7 +969,7 @@ fun TimesliceToolSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "LUNA Cut Mode",
+                        text = "Ghost Trail",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                     )
@@ -976,7 +978,7 @@ fun TimesliceToolSheet(
                         shape = RoundedCornerShape(6.dp),
                     ) {
                         Text(
-                            text = "Easy / Ghost",
+                            text = "Filter",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -993,7 +995,7 @@ fun TimesliceToolSheet(
                 Button(
                     onClick = onApplyCapCutMode,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (capcutSelected) ElectricViolet else ObsidianSurface,
+                        containerColor = if (ghostSelected) ElectricViolet else ObsidianSurface,
                         contentColor = Color.White,
                     ),
                     shape = RoundedCornerShape(10.dp),
@@ -1003,24 +1005,24 @@ fun TimesliceToolSheet(
                         .testTag("timeslice_apply_capcut_btn"),
                 ) {
                     Text(
-                        text = if (capcutSelected) "Applied" else "Apply",
+                        text = if (ghostSelected) "Applied" else "Apply",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     )
                 }
             }
 
-            val nodeSelected = localSettings.isNodeModeActive()
+            val tsSelected = localSettings.isNodeModeActive()
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (nodeSelected) CyberCyan.copy(alpha = 0.16f)
+                        if (tsSelected) CyberCyan.copy(alpha = 0.16f)
                         else ObsidianSurfaceContainer
                     )
                     .border(
-                        width = if (nodeSelected) 1.5.dp else 1.dp,
-                        color = if (nodeSelected) CyberCyan else OutlineSubtle,
+                        width = if (tsSelected) 1.5.dp else 1.dp,
+                        color = if (tsSelected) CyberCyan else OutlineSubtle,
                         shape = RoundedCornerShape(14.dp),
                     )
                     .clickable(onClick = onApplyNodeMode)
@@ -1034,7 +1036,7 @@ fun TimesliceToolSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "LUNA Node Mode",
+                        text = "Timeslice",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                     )
@@ -1043,7 +1045,7 @@ fun TimesliceToolSheet(
                         shape = RoundedCornerShape(6.dp),
                     ) {
                         Text(
-                            text = "Real / Pro",
+                            text = "Real Slices",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                             color = CyberCyan,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1051,7 +1053,7 @@ fun TimesliceToolSheet(
                     }
                 }
                 Text(
-                    text = "Real Time Slice strips at T + (i·Interval + Offset) with soft feather",
+                    text = "Freeze frame @ playhead, split into 3/5/7 sliding vertical slices",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     maxLines = 2,
@@ -1060,8 +1062,8 @@ fun TimesliceToolSheet(
                 Button(
                     onClick = onApplyNodeMode,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (nodeSelected) CyberCyan else ObsidianSurface,
-                        contentColor = if (nodeSelected) ObsidianBackground else Color.White,
+                        containerColor = if (tsSelected) CyberCyan else ObsidianSurface,
+                        contentColor = if (tsSelected) ObsidianBackground else Color.White,
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
@@ -1070,7 +1072,7 @@ fun TimesliceToolSheet(
                         .testTag("timeslice_apply_node_btn"),
                 ) {
                     Text(
-                        text = if (nodeSelected) "Applied" else "Apply",
+                        text = if (tsSelected) "Applied" else "Apply",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     )
                 }
@@ -1181,84 +1183,88 @@ fun TimesliceToolSheet(
                     )
                 }
             } else {
-                // Node Mode: Viral Node preset button + Animate toggle + 5 exact sliders
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                // Real Timeslice: 3/5/7 Slice Count chips + Freeze @ Playhead + Direction + Duration + Interval + Offset
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            val preset = TimesliceSettings.viralNodePreset(
-                                previewEnabled = localSettings.previewEnabled,
-                                animate = localSettings.animate,
-                            )
-                            localSettings = preset
-                            onUpdateTimeslice(preset, true)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.minimumInteractiveComponentSize().testTag("timeslice_viral_node_btn"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = CyberCyan,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Viral Node", color = CyberCyan, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Slices:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                            listOf(3, 5, 7).forEach { countPreset ->
+                                val selected = localSettings.clampedSliceCount() == countPreset
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        val next = latestSettings.copy(
+                                            enabled = true,
+                                            mode = TimesliceMode.NODE,
+                                            sliceCount = countPreset,
+                                            sliceFeather = 0f,
+                                        )
+                                        localSettings = next
+                                        onUpdateTimeslice(next, true)
+                                    },
+                                    label = { Text("$countPreset", fontWeight = FontWeight.Bold) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = CyberCyan.copy(alpha = 0.22f),
+                                        selectedLabelColor = CyberCyan,
+                                    ),
+                                    modifier = Modifier.testTag("timeslice_count_$countPreset"),
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onSetFreezeAtPlayhead,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(34.dp).testTag("timeslice_freeze_playhead_btn"),
+                        ) {
+                            Text(
+                                text = "Freeze ${String.format(Locale.US, "%.2fs", localSettings.freezeAtLocalMs / 1000f)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = CyberCyan,
+                                maxLines = 1,
+                            )
+                        }
                     }
 
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(ObsidianSurfaceContainer)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Animate",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
-                            )
-                            Text(
-                                text = if (localSettings.animate) "Offset moves over time" else "Static offset",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Text("Direction:", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                        TimesliceDirection.entries.forEach { dir ->
+                            FilterChip(
+                                selected = localSettings.direction == dir,
+                                onClick = {
+                                    val next = latestSettings.copy(
+                                        enabled = true,
+                                        mode = TimesliceMode.NODE,
+                                        direction = dir,
+                                    )
+                                    localSettings = next
+                                    onUpdateTimeslice(next, true)
+                                },
+                                label = { Text(dir.label, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LunaMintContainer,
+                                    selectedLabelColor = LunaMint,
+                                ),
+                                modifier = Modifier.testTag("timeslice_dir_${dir.name.lowercase()}"),
                             )
                         }
-                        Switch(
-                            checked = localSettings.animate,
-                            onCheckedChange = { checked ->
-                                val next = localSettings.copy(
-                                    enabled = true,
-                                    mode = TimesliceMode.NODE,
-                                    animate = checked,
-                                )
-                                localSettings = next
-                                onUpdateTimeslice(next, true)
-                            },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = ObsidianBackground,
-                                checkedTrackColor = CyberCyan,
-                            ),
-                            modifier = Modifier.testTag("timeslice_animate_toggle"),
-                        )
                     }
-                }
 
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    // Slice Count: 1 to 10 (default 5)
+                    // Slice Count: 1 to 10 (3 / 5 / 7 quick presets above)
                     TimesliceParamSlider(
                         label = "Slice Count",
                         value = localSettings.clampedSliceCount().toFloat(),
@@ -1272,6 +1278,7 @@ fun TimesliceToolSheet(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
                                 sliceCount = v.roundToInt().coerceIn(1, 10),
+                                sliceFeather = 0f,
                             )
                             localSettings = next
                             onUpdateTimeslice(next, false)
@@ -1282,98 +1289,70 @@ fun TimesliceToolSheet(
                         },
                     )
 
-                    // Slice Angle: 0° to 360° (default 0°, 0=Vertical, 90=Horizontal)
+                    // Slice Duration: 0.4s to 1.2s
                     TimesliceParamSlider(
-                        label = "Slice Angle",
-                        value = localSettings.clampedAngleDeg(),
-                        range = 0f..360f,
+                        label = "Slice Duration",
+                        value = localSettings.clampedSliceDurationSec(),
+                        range = 0.4f..1.2f,
+                        steps = 15,
+                        readout = String.format(Locale.US, "%.2fs", localSettings.clampedSliceDurationSec()),
+                        sliderTag = "timeslice_slice_duration_slider",
+                        onValueChange = { v ->
+                            isSliding = true
+                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.4f, 1.2f)
+                            val next = latestSettings.copy(
+                                enabled = true,
+                                mode = TimesliceMode.NODE,
+                                sliceDurationSec = snapped,
+                            )
+                            localSettings = next
+                            onUpdateTimeslice(next, false)
+                        },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
+                    )
+
+                    // Interval Delay: 0 to 200ms
+                    TimesliceParamSlider(
+                        label = "Interval",
+                        value = localSettings.clampedIntervalMs().toFloat(),
+                        range = 0f..200f,
+                        steps = 19,
+                        readout = "${localSettings.clampedIntervalMs()}ms",
+                        sliderTag = "timeslice_interval_ms_slider",
+                        onValueChange = { v ->
+                            isSliding = true
+                            val snapped = ((v / 10f).roundToInt() * 10).coerceIn(0, 200)
+                            val next = latestSettings.copy(
+                                enabled = true,
+                                mode = TimesliceMode.NODE,
+                                intervalMs = snapped,
+                            )
+                            localSettings = next
+                            onUpdateTimeslice(next, false)
+                        },
+                        onValueChangeFinished = {
+                            isSliding = false
+                            onUpdateTimeslice(latestSettings, true)
+                        },
+                    )
+
+                    // Offset: 10% to 100%
+                    TimesliceParamSlider(
+                        label = "Offset",
+                        value = localSettings.clampedSliceOffset() * 100f,
+                        range = 10f..100f,
                         steps = 0,
-                        readout = "${localSettings.clampedAngleDeg().roundToInt()}°" +
-                            when (localSettings.clampedAngleDeg().roundToInt()) {
-                                0, 180, 360 -> " (Vert)"
-                                90, 270 -> " (Horiz)"
-                                else -> ""
-                            },
-                        sliderTag = "timeslice_slice_angle_slider",
+                        readout = "${(localSettings.clampedSliceOffset() * 100f).roundToInt()}%",
+                        sliderTag = "timeslice_offset_slider",
                         onValueChange = { v ->
                             isSliding = true
                             val next = latestSettings.copy(
                                 enabled = true,
                                 mode = TimesliceMode.NODE,
-                                sliceAngleDeg = v.roundToInt().coerceIn(0, 360).toFloat(),
-                            )
-                            localSettings = next
-                            onUpdateTimeslice(next, false)
-                        },
-                        onValueChangeFinished = {
-                            isSliding = false
-                            onUpdateTimeslice(latestSettings, true)
-                        },
-                    )
-
-                    // Frame Interval: 0 to 10 (default 2)
-                    TimesliceParamSlider(
-                        label = "Frame Interval",
-                        value = localSettings.clampedFrameInterval().toFloat(),
-                        range = 0f..10f,
-                        steps = 9,
-                        readout = "${localSettings.clampedFrameInterval()}f",
-                        sliderTag = "timeslice_frame_interval_slider",
-                        onValueChange = { v ->
-                            isSliding = true
-                            val next = latestSettings.copy(
-                                enabled = true,
-                                mode = TimesliceMode.NODE,
-                                frameInterval = v.roundToInt().coerceIn(0, 10),
-                            )
-                            localSettings = next
-                            onUpdateTimeslice(next, false)
-                        },
-                        onValueChangeFinished = {
-                            isSliding = false
-                            onUpdateTimeslice(latestSettings, true)
-                        },
-                    )
-
-                    // Frame Offset: 0 to 100 (default 25)
-                    TimesliceParamSlider(
-                        label = "Frame Offset",
-                        value = localSettings.clampedFrameOffset().toFloat(),
-                        range = 0f..100f,
-                        steps = 0,
-                        readout = "${localSettings.clampedFrameOffset()}f",
-                        sliderTag = "timeslice_frame_offset_slider",
-                        onValueChange = { v ->
-                            isSliding = true
-                            val next = latestSettings.copy(
-                                enabled = true,
-                                mode = TimesliceMode.NODE,
-                                frameOffset = v.roundToInt().coerceIn(0, 100),
-                            )
-                            localSettings = next
-                            onUpdateTimeslice(next, false)
-                        },
-                        onValueChangeFinished = {
-                            isSliding = false
-                            onUpdateTimeslice(latestSettings, true)
-                        },
-                    )
-
-                    // Feather: 0.00 to 1.00 (default 0.10, 0 = sharp)
-                    TimesliceParamSlider(
-                        label = "Feather",
-                        value = localSettings.clampedFeather(),
-                        range = 0f..1f,
-                        steps = 0,
-                        readout = String.format(Locale.US, "%.2f", localSettings.clampedFeather()),
-                        sliderTag = "timeslice_feather_slider",
-                        onValueChange = { v ->
-                            isSliding = true
-                            val snapped = ((v * 100f).roundToInt() / 100f).coerceIn(0f, 1f)
-                            val next = latestSettings.copy(
-                                enabled = true,
-                                mode = TimesliceMode.NODE,
-                                sliceFeather = snapped,
+                                sliceOffset = (v / 100f).coerceIn(0.10f, 1.0f),
                             )
                             localSettings = next
                             onUpdateTimeslice(next, false)

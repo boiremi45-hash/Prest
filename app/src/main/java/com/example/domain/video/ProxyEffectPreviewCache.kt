@@ -183,13 +183,14 @@ object ProxyEffectPreviewCache {
         }
 
         if (hasNodeTs) {
-            sb.append("nodeTs:")
+            sb.append("nodeTsV2:")
                 .append(clip.timeslice.clampedSliceCount()).append(':')
                 .append(clip.timeslice.clampedAngleDeg()).append(':')
-                .append(clip.timeslice.clampedFrameInterval()).append(':')
-                .append(clip.timeslice.clampedFrameOffset()).append(':')
-                .append(clip.timeslice.clampedFeather()).append(':')
-                .append(clip.timeslice.animate).append('|')
+                .append(clip.timeslice.freezeAtLocalMs).append(':')
+                .append(clip.timeslice.clampedSliceDurationSec()).append(':')
+                .append(clip.timeslice.clampedIntervalMs()).append(':')
+                .append(clip.timeslice.clampedSliceOffset()).append(':')
+                .append(clip.timeslice.direction.name).append('|')
         }
         ghostWindows.forEach { gw ->
             sb.append("gw:").append(gw.cutMs - spanStartMs).append(':')

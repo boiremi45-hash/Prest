@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -259,19 +260,19 @@ fun CapCutClipSelectedBar(
             )
             ToolbarActionItem(
                 icon = Icons.Filled.Restore,
-                label = if (clip.isReversed) "Un-reverse" else "Reverse Clip",
+                label = if (clip.isReversed) "Un-reverse" else "Reverse",
                 tag = "clip_tool_reverse",
                 highlightColor = if (clip.isReversed) CyberCyan else Color.White,
                 onClick = onReverseToggle,
             )
-            val isSmoothRev = clip.smoothReverseRole != com.example.data.model.SmoothReverseRole.NONE
+            val isBoomerang = clip.smoothReverseRole != com.example.data.model.SmoothReverseRole.NONE
             ToolbarActionItem(
-                icon = Icons.Filled.AutoAwesome,
-                label = if (isSmoothRev) "Smooth Edit" else "Smooth Reverse",
+                icon = Icons.Filled.Repeat,
+                label = if (isBoomerang) "Boomerang Edit" else "Boomerang",
                 tag = "clip_tool_smooth_reverse",
-                highlightColor = LunaMint,
+                highlightColor = if (isBoomerang) LunaMint else Color.White,
                 onClick = {
-                    if (isSmoothRev) onOpenSheet(ActiveEditorSheet.SMOOTH_REVERSE) else onSmoothReverse()
+                    if (isBoomerang) onOpenSheet(ActiveEditorSheet.SMOOTH_REVERSE) else onSmoothReverse()
                 },
             )
             ToolbarActionItem(Icons.Filled.Vignette, "Mask", "clip_tool_mask") {

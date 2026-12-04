@@ -355,11 +355,9 @@ class CapCutEngineTest {
 
         val shortClip = VideoClipSegment(id = "s", trimStartMs = 0L, trimEndMs = 750L, sourceDurationMs = 750L)
         val longClip = VideoClipSegment(id = "l", trimStartMs = 0L, trimEndMs = 2_500L, sourceDurationMs = 2_500L)
-        // Single short clip reversed alone -> Style A (no flash/punch cut)
+        // True Reverse never injects hidden flash/punch cut effects on single or batch clips
         assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(shortClip, isBatchReverseAll = false))
-        // Batch Reverse All Clips with 0.5s-1.0s clip -> Style B (flash/punch cut active)
-        assertTrue(com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(shortClip, isBatchReverseAll = true))
-        // Batch Reverse All Clips with >1.0s clip -> Style A
+        assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(shortClip, isBatchReverseAll = true))
         assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(longClip, isBatchReverseAll = true))
     }
 
@@ -460,29 +458,29 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun smoothReverseAutoTrim_selectsBest02To05sSegmentAndPreservesShortClips() {
+    fun reverseAndBoomerang_preserveFullClipDurationWithoutAutoTrim() {
         val longClip = VideoClipSegment(
             id = "long",
             timelineStartMs = 0L,
-            trimStartMs = 0L,
+            trimStartMs = 250L,
             trimEndMs = 10_000L,
             sourceDurationMs = 10_000L,
         )
-        val longWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(longClip)
-        val longLen = longWindow.second - longWindow.first
-        assertTrue("Expected 200..500ms window, got $longLen", longLen in 200L..500L)
-        assertEquals(400L, longLen)
+        val fullWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(longClip)
+        assertEquals(250L, fullWindow.first)
+        assertEquals(10_000L, fullWindow.second)
+        assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(longClip, isBatchReverseAll = false))
 
         val beatAnchoredClip = longClip.copy(beatMarkersMs = listOf(4_500L))
         val beatWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(beatAnchoredClip)
-        assertEquals(400L, beatWindow.second - beatWindow.first)
-        assertEquals(4_500L, beatWindow.second)
+        assertEquals(250L, beatWindow.first)
+        assertEquals(10_000L, beatWindow.second)
 
         val shortClip = VideoClipSegment(
             id = "short",
             timelineStartMs = 0L,
             trimStartMs = 120L,
-            trimEndMs = 470L, // 350ms already <= 500ms
+            trimEndMs = 470L,
             sourceDurationMs = 1_000L,
         )
         val shortWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(shortClip)
@@ -491,7 +489,7 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun smoothReversePair_buildsContiguousMirroredPairWithCubicEasingAndZeroRotation() {
+    fun boomerangSequence_buildsFullDurationForwardReverseForwardWithoutHiddenSpeedCurves() {
         val sourceClip = VideoClipSegment(
             id = "c1",
             sourceUriString = "file:///tmp/sample.mp4",
@@ -501,83 +499,90 @@ class CapCutEngineTest {
             trimEndMs = 8_000L,
             sourceDurationMs = 8_000L,
         )
-        val (clip1, clip2) = com.example.ui.studio.StudioViewModel.buildSmoothReversePair(
+        val loop1 = com.example.ui.studio.StudioViewModel.buildBoomerangSequence(
             sourceClip = sourceClip,
             reversedUriString = "file:///tmp/sample_rev.mp4",
-            reversedClipId = "c2",
             groupId = "grp-1",
+            loopCount = 1,
         )
 
-        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, clip1.smoothReverseRole)
-        assertEquals(com.example.data.model.SmoothReverseRole.REVERSED, clip2.smoothReverseRole)
-        assertEquals("grp-1", clip1.smoothReverseGroupId)
-        assertEquals("grp-1", clip2.smoothReverseGroupId)
+        // 1 loop => Forward -> Reverse -> Forward (3 full-duration segments, 24s total)
+        assertEquals(3, loop1.size)
+        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, loop1[0].smoothReverseRole)
+        assertEquals(com.example.data.model.SmoothReverseRole.REVERSED, loop1[1].smoothReverseRole)
+        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, loop1[2].smoothReverseRole)
+        assertTrue(!loop1[0].isReversed)
+        assertTrue(loop1[1].isReversed)
+        assertTrue(!loop1[2].isReversed)
 
-        // Step 2: Better Quality Smooth Slow-Mo & 10.0x <-> 0.1x speed curves
-        assertTrue(clip1.speed.smoothSlowMo && clip1.speed.smoothSlowMoBetterQuality)
-        assertTrue(clip2.speed.smoothSlowMo && clip2.speed.smoothSlowMoBetterQuality)
-        assertEquals(10.0f, clip1.speed.speedAtProgress(0f), 0.01f)
-        assertEquals(0.1f, clip1.speed.speedAtProgress(1f), 0.01f)
-        assertEquals(0.1f, clip2.speed.speedAtProgress(0f), 0.01f)
-        assertEquals(10.0f, clip2.speed.speedAtProgress(1f), 0.01f)
-
-        // Step 3 & 5: Cubic Out on Clip 1, Cubic In on Clip 2, Zoom 100%->140%->100%, Y 0->+0.20->0, Rotation locked 0
-        assertEquals(2, clip1.keyframes.size)
-        assertEquals(EasingGraph.CUBIC_OUT, clip1.keyframes[0].easingToNext)
-        assertEquals(100f, clip1.keyframes[0].zoomPercent, 0.01f)
-        assertEquals(140f, clip1.keyframes[1].zoomPercent, 0.01f)
-        assertEquals(0f, clip1.keyframes[0].posY, 0.001f)
-        assertEquals(0.20f, clip1.keyframes[1].posY, 0.001f)
-
-        assertEquals(2, clip2.keyframes.size)
-        assertEquals(EasingGraph.CUBIC_IN, clip2.keyframes[0].easingToNext)
-        assertEquals(140f, clip2.keyframes[0].zoomPercent, 0.01f)
-        assertEquals(100f, clip2.keyframes[1].zoomPercent, 0.01f)
-        assertEquals(0.20f, clip2.keyframes[0].posY, 0.001f)
-        assertEquals(0f, clip2.keyframes[1].posY, 0.001f)
-
-        val d1 = clip1.timelineDurationMs()
-        listOf(0L, d1 / 4, d1 / 2, (d1 * 3) / 4, d1).forEach { t ->
-            val e1 = KeyframeEvaluator.evaluate(clip1.keyframes, t, clip1.transform, 1f, clip1.adjust, 1f)
-            assertEquals(0f, e1.rotateDeg, 0.0001f)
-            val e2 = KeyframeEvaluator.evaluate(clip2.keyframes, t, clip2.transform, 1f, clip2.adjust, 1f)
-            assertEquals(0f, e2.rotateDeg, 0.0001f)
+        // Preserves full duration and 1.0x speed (zero auto-trim, zero hidden 10x/0.1x speed curve or forced zoom)
+        loop1.forEachIndexed { idx, seg ->
+            assertEquals("grp-1", seg.smoothReverseGroupId)
+            assertEquals(0L, seg.trimStartMs)
+            assertEquals(8_000L, seg.trimEndMs)
+            assertEquals(8_000L, seg.timelineDurationMs())
+            assertEquals(1.0f, seg.speed.speedAtProgress(0f), 0.001f)
+            assertEquals(1.0f, seg.speed.speedAtProgress(1f), 0.001f)
+            assertTrue(seg.keyframes.isEmpty())
+            assertTrue(!seg.cutFlashPunchOnStart)
+            assertEquals(2_000L + idx * 8_000L, seg.timelineStartMs)
         }
 
-        // Step 4: Clip 2 reversed & meets Clip 1 with zero gap and zero overlap
-        assertTrue(clip2.isReversed)
-        assertEquals(clip1.timelineStartMs + clip1.timelineDurationMs(), clip2.timelineStartMs)
-        assertEquals(clip1.baseDurationMs(), clip2.baseDurationMs())
+        val loop2 = com.example.ui.studio.StudioViewModel.buildBoomerangSequence(
+            sourceClip = sourceClip,
+            reversedUriString = "file:///tmp/sample_rev.mp4",
+            groupId = "grp-2",
+            loopCount = 2,
+        )
+        assertEquals(5, loop2.size) // F -> R -> F -> R -> F
     }
 
     @Test
-    fun timesliceNodeMode_viralDefaultsAnimateAndLegacyMigration() {
-        val viral = com.example.data.model.TimesliceSettings.viralNodePreset()
-        assertTrue(viral.isNodeModeActive())
-        assertTrue(!viral.isCapCutModeActive())
-        assertEquals(5, viral.clampedSliceCount())
-        assertEquals(0f, viral.clampedAngleDeg(), 0.01f)
-        assertEquals(2, viral.clampedFrameInterval())
-        assertEquals(25, viral.clampedFrameOffset())
-        assertEquals(0.10f, viral.clampedFeather(), 0.001f)
-        assertTrue(!viral.animate)
+    fun timesliceRealFreezeSlide_andGhostTrailRenameAndLegacyMigration() {
+        assertEquals("Ghost Trail", com.example.data.model.TimesliceMode.CAPCUT.label)
+        assertEquals("GHOST TRAIL", com.example.data.model.TimesliceMode.CAPCUT.badgeLabel)
+        assertEquals("Timeslice", com.example.data.model.TimesliceMode.NODE.label)
 
-        // Frame time formula: T + (i * FrameInterval + FrameOffset) * frameDurationMs at 30fps
-        val fps = 30f
-        val frameMs = 1000f / fps
-        val t0 = viral.sampleNodeTimeMs(0L, 0, 0L, 4_000L, fps)
-        val t1 = viral.sampleNodeTimeMs(0L, 1, 0L, 4_000L, fps)
-        val t4 = viral.sampleNodeTimeMs(0L, 4, 0L, 4_000L, fps)
-        assertEquals((25f * frameMs).toLong(), t0)
-        assertEquals(((2f + 25f) * frameMs).toLong(), t1)
-        assertEquals(((8f + 25f) * frameMs).toLong(), t4)
-        assertTrue(t4 > t1 && t1 > t0)
+        val realTs = com.example.data.model.TimesliceSettings.viralNodePreset(
+            freezeAtLocalMs = 1_000L,
+            sliceCount = 5,
+            sliceDurationSec = 0.60f,
+            intervalMs = 100,
+            sliceOffset = 0.50f,
+            direction = com.example.data.model.TimesliceDirection.LEFT_TO_RIGHT,
+        )
+        assertTrue(realTs.isNodeModeActive())
+        assertTrue(!realTs.isCapCutModeActive())
+        assertEquals(5, realTs.clampedSliceCount())
+        assertEquals(0f, realTs.clampedFeather(), 0.0001f) // Crisp slices, no ghost blur
+        assertEquals(0.60f, realTs.clampedSliceDurationSec(), 0.001f)
+        assertEquals(100, realTs.clampedIntervalMs())
+        assertEquals(0.50f, realTs.clampedSliceOffset(), 0.001f)
 
-        // Animate = true increases effective offset over elapsed playback time
-        val animated = viral.copy(animate = true)
-        assertTrue(animated.effectiveOffsetFrames(1_000L, fps) > animated.effectiveOffsetFrames(0L, fps))
+        // All slices freeze cleanly onto freezeAtLocalMs within [clipStartMs, clipEndMs]
+        val freezeSample0 = realTs.sampleNodeTimeMs(2_500L, 0, 500L, 4_500L, 30f)
+        val freezeSample4 = realTs.sampleNodeTimeMs(2_500L, 4, 500L, 4_500L, 30f)
+        assertEquals(1_500L, freezeSample0)
+        assertEquals(1_500L, freezeSample4)
 
-        // Legacy saved project JSON containing old Timeslice fields migrates cleanly to Node Mode (5, 0, 2, 25, 0.50)
+        // Left -> Right stagger: slice 0 advances earlier than slice 4 at t = freeze + 150ms
+        val p0Ltr = realTs.evaluateSliceSlideProgress(1_150L, 0)
+        val p4Ltr = realTs.evaluateSliceSlideProgress(1_150L, 4)
+        assertTrue(p0Ltr > 0f && p4Ltr == 0f)
+        assertTrue(realTs.evaluateSliceDisplacementFraction(1_150L, 0) < 0.50f)
+        assertEquals(0.50f, realTs.evaluateSliceDisplacementFraction(1_150L, 4), 0.001f)
+
+        // Right -> Left stagger flips the order: slice 4 advances earlier than slice 0
+        val rtlTs = realTs.copy(direction = com.example.data.model.TimesliceDirection.RIGHT_TO_LEFT)
+        val p0Rtl = rtlTs.evaluateSliceSlideProgress(1_150L, 0)
+        val p4Rtl = rtlTs.evaluateSliceSlideProgress(1_150L, 4)
+        assertTrue(p4Rtl > 0f && p0Rtl == 0f)
+
+        // After full sliceDuration + interval, all slices land cleanly at 0 displacement
+        assertEquals(1f, realTs.evaluateSliceSlideProgress(2_500L, 4), 0.001f)
+        assertEquals(0f, realTs.evaluateSliceDisplacementFraction(2_500L, 4), 0.001f)
+
+        // Legacy saved project JSON migrates cleanly into TimesliceSettings defaults
         val legacyJson = """
             {
               "projectId": "legacy-ts",
@@ -606,9 +611,7 @@ class CapCutEngineTest {
         assertTrue(migratedTs.isNodeModeActive())
         assertEquals(5, migratedTs.clampedSliceCount())
         assertEquals(0f, migratedTs.clampedAngleDeg(), 0.01f)
-        assertEquals(2, migratedTs.clampedFrameInterval())
-        assertEquals(25, migratedTs.clampedFrameOffset())
-        assertEquals(0.10f, migratedTs.clampedFeather(), 0.001f)
+        assertEquals(0f, migratedTs.clampedFeather(), 0.001f)
     }
 
     @Test

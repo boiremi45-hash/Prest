@@ -67,11 +67,13 @@ object TimesliceCompositor {
         settings: TimesliceSettings,
         fps: Float = 30f,
         fitMode: CanvasFitMode = CanvasFitMode.FILL,
+        timelineLocalMs: Long = (baseTimeMs - clipStartMs).coerceAtLeast(0L),
+        freezeSourceMsOverride: Long? = null,
         frameProvider: (sampleTimeMs: Long) -> Bitmap?,
     ): Boolean {
         if (width <= 1f || height <= 1f) return false
-        val safeBaseMs = baseTimeMs.coerceIn(clipStartMs, clipEndMs.coerceAtLeast(clipStartMs))
-        val baseBmp = frameProvider(safeBaseMs) ?: return false
+        val safeEndMs = clipEndMs.coerceAtLeast(clipStartMs)
+        val safeBaseMs = baseTimeMs.coerceIn(clipStartMs, safeEndMs)
 
         val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
@@ -109,38 +111,56 @@ object TimesliceCompositor {
             }
         }
 
-        val baseDst = computeDstRect(baseBmp)
         if (!settings.isNodeModeActive()) {
+            val baseBmp = frameProvider(safeBaseMs) ?: return false
+            val baseDst = computeDstRect(baseBmp)
             canvas.drawBitmap(baseBmp, null, baseDst, bitmapPaint)
             return true
         }
 
-        val count = settings.clampedSliceCount()
-        if (count == 1) {
-            val onlyMs = settings.sampleNodeTimeMs(safeBaseMs, 0, clipStartMs, clipEndMs, fps)
-            val onlyBmp = frameProvider(onlyMs) ?: baseBmp
-            val onlyDst = if (onlyBmp === baseBmp) baseDst else computeDstRect(onlyBmp)
-            canvas.drawBitmap(onlyBmp, null, onlyDst, bitmapPaint)
+        // Before the freeze trigger point, play the normal live video cleanly with zero freeze/blur
+        if (timelineLocalMs < settings.freezeAtLocalMs) {
+            val liveBmp = frameProvider(safeBaseMs) ?: return false
+            canvas.drawBitmap(liveBmp, null, computeDstRect(liveBmp), bitmapPaint)
             return true
         }
 
+        // Freeze ONE frame at playhead trigger and split cleanly into vertical slices (NO ghost blur)
+        val freezeSrcMs = (freezeSourceMsOverride
+            ?: settings.sampleNodeTimeMs(safeBaseMs, 0, clipStartMs, safeEndMs, fps))
+            .coerceIn(clipStartMs, safeEndMs)
+        val frozenBmp = frameProvider(freezeSrcMs) ?: frameProvider(safeBaseMs) ?: return false
+        val frozenDst = computeDstRect(frozenBmp)
+        val count = settings.clampedSliceCount()
+
+        if (count == 1) {
+            val dispPx = settings.evaluateSliceDisplacementFraction(timelineLocalMs, 0) * height
+            canvas.drawColor(android.graphics.Color.BLACK)
+            canvas.save()
+            canvas.translate(0f, -dispPx)
+            canvas.drawBitmap(frozenBmp, null, frozenDst, bitmapPaint)
+            canvas.restore()
+            return true
+        }
+
+        // Clear backdrop so ExoPlayer behind the preview never bleeds through while slices slide in
+        canvas.drawColor(android.graphics.Color.BLACK)
+
         val angleDeg = settings.clampedAngleDeg()
         val useRotation = abs(angleDeg % 360f) > 0.25f && abs((angleDeg % 360f) - 360f) > 0.25f
-        val rad = Math.toRadians(angleDeg.toDouble())
         val cx = width * 0.5f
         val cy = height * 0.5f
-        val halfSpan = (cx * abs(cos(rad)).toFloat() + cy * abs(sin(rad)).toFloat()).coerceAtLeast(1f)
+        val halfSpan = if (useRotation) {
+            val rad = Math.toRadians(angleDeg.toDouble())
+            (cx * abs(cos(rad)).toFloat() + cy * abs(sin(rad)).toFloat()).coerceAtLeast(1f)
+        } else {
+            cx.coerceAtLeast(1f)
+        }
         val totalSpan = halfSpan * 2f
         val sliceLen = totalSpan / count.toFloat()
-        val featherFrac = settings.clampedFeather()
-        val featherPx = featherFrac * (sliceLen * 0.48f)
         val diag = hypot(width, height)
         val stripTop = if (useRotation) cy - diag else 0f
         val stripBottom = if (useRotation) cy + diag else height
-
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        }
 
         if (useRotation) {
             canvas.save()
@@ -148,49 +168,17 @@ object TimesliceCompositor {
         }
 
         for (i in 0 until count) {
-            val sampleMs = settings.sampleNodeTimeMs(safeBaseMs, i, clipStartMs, clipEndMs, fps)
-            val sliceBmp = frameProvider(sampleMs) ?: baseBmp
-            val sliceDst = if (sliceBmp === baseBmp) baseDst else computeDstRect(sliceBmp)
-
             val s0 = cx - halfSpan + i * sliceLen
             val s1 = if (i == count - 1) cx + halfSpan else cx - halfSpan + (i + 1) * sliceLen
+            val dispFrac = settings.evaluateSliceDisplacementFraction(timelineLocalMs, i)
+            val dy = -dispFrac * height
 
-            if (i == 0 || featherPx <= 1f) {
-                canvas.save()
-                canvas.clipRect((s0 - 0.5f), stripTop, (s1 + 0.5f), stripBottom)
-                if (useRotation) canvas.rotate(-angleDeg, cx, cy)
-                canvas.drawBitmap(sliceBmp, null, sliceDst, bitmapPaint)
-                canvas.restore()
-            } else {
-                // 1) Solid core of slice i
-                val coreStart = (s0 + featherPx - 0.5f).coerceAtMost(s1)
-                if (coreStart < s1) {
-                    canvas.save()
-                    canvas.clipRect(coreStart, stripTop, (s1 + 0.5f), stripBottom)
-                    if (useRotation) canvas.rotate(-angleDeg, cx, cy)
-                    canvas.drawBitmap(sliceBmp, null, sliceDst, bitmapPaint)
-                    canvas.restore()
-                }
-
-                // 2) Feathered alpha-gradient transition strip overlapping slice i-1 seamlessly
-                val blendStart = (s0 - featherPx).coerceAtLeast(cx - halfSpan)
-                val blendEnd = (s0 + featherPx).coerceAtMost(cx + halfSpan)
-                if (blendEnd - blendStart > 1f) {
-                    canvas.saveLayer(blendStart, stripTop, blendEnd, stripBottom, null)
-                    canvas.clipRect(blendStart, stripTop, blendEnd, stripBottom)
-                    canvas.save()
-                    if (useRotation) canvas.rotate(-angleDeg, cx, cy)
-                    canvas.drawBitmap(sliceBmp, null, sliceDst, bitmapPaint)
-                    canvas.restore()
-                    maskPaint.shader = LinearGradient(
-                        blendStart, 0f, blendEnd, 0f,
-                        0x00000000, 0xFF000000.toInt(),
-                        Shader.TileMode.CLAMP,
-                    )
-                    canvas.drawRect(blendStart, stripTop, blendEnd, stripBottom, maskPaint)
-                    canvas.restore()
-                }
-            }
+            canvas.save()
+            canvas.clipRect(s0, stripTop, s1 + 0.75f, stripBottom)
+            if (useRotation) canvas.rotate(-angleDeg, cx, cy)
+            canvas.translate(0f, dy)
+            canvas.drawBitmap(frozenBmp, null, frozenDst, bitmapPaint)
+            canvas.restore()
         }
 
         if (useRotation) {
@@ -264,10 +252,10 @@ class TimeslicePreviewFramePool {
         try {
             retriever.setDataSource(context, uri)
 
-            // Priority 1: decode exact Node Mode slice timestamps around centerTimeMs immediately
-            val sliceTargets = (0 until settings.clampedSliceCount()).map { idx ->
-                settings.sampleNodeTimeMs(centerTimeMs, idx, clipStartMs, clipEndMs, fps)
-            }.distinct()
+            // Priority 1: decode the exact freeze frame + current playhead frame immediately
+            val freezeMs = settings.sampleNodeTimeMs(centerTimeMs, 0, clipStartMs, clipEndMs, fps)
+            val sliceTargets = listOf(freezeMs, centerTimeMs.coerceIn(clipStartMs, clipEndMs.coerceAtLeast(clipStartMs)))
+                .distinct()
 
             var decodedCount = 0
             for (ms in sliceTargets) {
@@ -363,8 +351,8 @@ object TimesliceProcessor {
         onProgress: (Int) -> Unit,
     ): Result<TimesliceResult> {
         val dir = File(context.cacheDir, "timeslice_exports").apply { mkdirs() }
-        val sig = "${clipId.take(10)}_${trimStartMs}_${trimEndMs}_${settings.clampedSliceCount()}_${settings.clampedAngleDeg().roundToInt()}_${settings.clampedFrameInterval()}_${settings.clampedFrameOffset()}_${(settings.clampedFeather() * 100).roundToInt()}_${if (settings.animate) 1 else 0}_${targetHeight}_${targetFps}"
-        val outFile = File(dir, "ts_node_$sig.mp4")
+        val sig = "${clipId.take(10)}_${trimStartMs}_${trimEndMs}_${settings.clampedSliceCount()}_${settings.clampedAngleDeg().roundToInt()}_${settings.freezeAtLocalMs}_${(settings.clampedSliceDurationSec() * 100).roundToInt()}_${settings.clampedIntervalMs()}_${(settings.clampedSliceOffset() * 100).roundToInt()}_${settings.direction.name}_${targetHeight}_${targetFps}"
+        val outFile = File(dir, "ts_node_v2_$sig.mp4")
         val workDir = File(context.cacheDir, "ts_tmp_${UUID.randomUUID()}").apply { mkdirs() }
 
         if (outFile.exists() && outFile.length() > 4096L) {
@@ -734,6 +722,7 @@ object TimesliceProcessor {
                     settings = settings,
                     fps = fps.toFloat(),
                     fitMode = CanvasFitMode.FILL,
+                    timelineLocalMs = (tMs - startMs).coerceAtLeast(0L),
                     frameProvider = { reqMs -> lookupNearestDecoded(reqMs) },
                 )
                 inputSurface.drawBitmap(composeBitmap)
