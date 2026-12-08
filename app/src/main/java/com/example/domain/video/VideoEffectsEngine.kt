@@ -681,8 +681,8 @@ object VideoEffectsEngine {
 
         // 6. Export Frame Rate & Output Resolution (supports Custom WxH & Stretch)
         if (!applyProxyDownscaleFirst) {
-            if (targetFps != null && targetFps > 0) {
-                pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.coerceIn(1, 120).toFloat()))
+            if (targetFps != null && targetFps in 1..54) {
+                pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.toFloat()))
             }
             val customW = exportConfig?.customWidth ?: 0
             val customH = exportConfig?.customHeight ?: 0

@@ -115,6 +115,8 @@ fun HomeScreen(
     onOpenChatEditor: () -> Unit = {},
     onOpenEnhancer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    christmasThemeEnabled: Boolean = true,
+    reduceMotionEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val presets = (presetsState as? UiState.Success)?.data.orEmpty()
@@ -123,10 +125,10 @@ fun HomeScreen(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianBackground),
+            .background(if (christmasThemeEnabled) Color.Transparent else ObsidianBackground),
         contentPadding = PaddingValues(bottom = 28.dp),
     ) {
-        // LUNA Top Brand Header (Screenshot 2)
+        // LUNA Top Brand Header (Screenshot 2 / Christmas Glass Pills)
         item {
             Row(
                 modifier = Modifier
@@ -135,58 +137,127 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                IconButton(
-                    onClick = onNavigateLibrary,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Menu,
-                        contentDescription = "Browse Preset Library",
-                        tint = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
+                if (christmasThemeEnabled) {
+                    LiquidGlassContainer(
+                        shape = CircleShape,
+                        reduceMotion = reduceMotionEnabled,
+                    ) {
+                        IconButton(
+                            onClick = onNavigateLibrary,
+                            modifier = Modifier.minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Menu,
+                                contentDescription = "Browse Preset Library",
+                                tint = Color.White,
+                            )
+                        }
+                    }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "LUNA",
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp),
-                        ),
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    LunaCrescentMark(modifier = Modifier.size(26.dp))
-                }
+                    LiquidGlassContainer(
+                        shape = RoundedCornerShape(50),
+                        reduceMotion = reduceMotionEnabled,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "LUNA",
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                ),
+                                color = Color.White,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            LunaCrescentMark(modifier = Modifier.size(24.dp))
+                        }
+                    }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                    LiquidGlassContainer(
+                        shape = RoundedCornerShape(50),
+                        reduceMotion = reduceMotionEnabled,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onImportCcClick,
+                                modifier = Modifier.minimumInteractiveComponentSize(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.FileUpload,
+                                    contentDescription = "Add XML CC",
+                                    tint = Color.White,
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("home_settings_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = "Settings",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                    }
+                } else {
                     IconButton(
-                        onClick = onImportCcClick,
+                        onClick = onNavigateLibrary,
                         modifier = Modifier.minimumInteractiveComponentSize(),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.FileUpload,
-                            contentDescription = "Add XML CC",
-                            tint = LunaMint,
+                            imageVector = Icons.Filled.Menu,
+                            contentDescription = "Browse Preset Library",
+                            tint = MaterialTheme.colorScheme.onBackground,
                         )
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("home_settings_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = "Settings",
-                            tint = Color(0xFFD0D5E8),
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "LUNA",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp),
+                            ),
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        LunaCrescentMark(modifier = Modifier.size(26.dp))
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onImportCcClick,
+                            modifier = Modifier.minimumInteractiveComponentSize(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FileUpload,
+                                contentDescription = "Add XML CC",
+                                tint = LunaMint,
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Settings",
+                                tint = Color(0xFFD0D5E8),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Explore Templates Horizontal Avatar Carousel (Screenshot 2)
+        // Explore Templates Horizontal Avatar Carousel
         item {
             Row(
                 modifier = Modifier
@@ -198,14 +269,30 @@ fun HomeScreen(
                 Text(
                     text = "Explore Templates",
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = if (christmasThemeEnabled) Color.White else MaterialTheme.colorScheme.onBackground,
                 )
-                TextButton(onClick = onNavigateLibrary) {
-                    Text(
-                        text = "View all",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = LunaMint,
-                    )
+                if (christmasThemeEnabled) {
+                    LiquidGlassContainer(
+                        shape = RoundedCornerShape(50),
+                        reduceMotion = reduceMotionEnabled,
+                    ) {
+                        Text(
+                            text = "View all",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFFFE58F),
+                            modifier = Modifier
+                                .clickable(onClick = onNavigateLibrary)
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        )
+                    }
+                } else {
+                    TextButton(onClick = onNavigateLibrary) {
+                        Text(
+                            text = "View all",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = LunaMint,
+                        )
+                    }
                 }
             }
         }
@@ -218,6 +305,7 @@ fun HomeScreen(
                 items(presets.take(8), key = { it.id.ifBlank { it.name } }) { preset ->
                     TemplateCircleItem(
                         preset = preset,
+                        christmasThemeEnabled = christmasThemeEnabled,
                         onClick = { onSelectTemplate(preset) },
                     )
                 }
@@ -226,102 +314,204 @@ fun HomeScreen(
 
         // LUNA AI Chat Editor Featured Entry Card
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF0E3436), ObsidianSurfaceHigh)
-                        )
-                    )
-                    .border(1.dp, LunaMint.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
-                    .clickable(onClick = onOpenChatEditor)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .testTag("home_chat_editor_card"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            if (christmasThemeEnabled) {
+                LiquidGlassContainer(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    reduceMotion = reduceMotionEnabled,
+                    tintOverlay = Color(0xFF0E3436).copy(alpha = 0.20f),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.ChatBubble,
-                        contentDescription = null,
-                        tint = ObsidianBackground,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenChatEditor)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("home_chat_editor_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ChatBubble,
+                                contentDescription = null,
+                                tint = ObsidianBackground,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "LUNA AI Chat Editor",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Describe any football or highlight edit in chat • Auto cuts, FX, CC & 4K",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "LUNA AI Chat Editor",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Describe any football or highlight edit in chat • Auto cuts, FX, CC & 4K",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFD5F2EA),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF0E3436), ObsidianSurfaceHigh)
+                            )
+                        )
+                        .border(1.dp, LunaMint.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenChatEditor)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("home_chat_editor_card"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ChatBubble,
+                            contentDescription = null,
+                            tint = ObsidianBackground,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "LUNA AI Chat Editor",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Describe any football or highlight edit in chat • Auto cuts, FX, CC & 4K",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD5F2EA),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
 
         // LUNA Enhancer Featured Entry Card (Cloud AI - Hugging Face & On-Device)
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(ObsidianSurfaceHigh, LunaMintContainer)
-                        )
-                    )
-                    .border(1.dp, CyberCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                    .clickable(onClick = onOpenEnhancer)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                    .testTag("home_enhancer_card"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            if (christmasThemeEnabled) {
+                LiquidGlassContainer(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(CyberCyan, LunaMint))),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    reduceMotion = reduceMotionEnabled,
+                    tintOverlay = Color(0xFF0A2E36).copy(alpha = 0.22f),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = ObsidianBackground,
-                        modifier = Modifier.size(24.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenEnhancer)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("home_enhancer_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(CyberCyan, LunaMint))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = ObsidianBackground,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "LUNA Enhancer",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Cloud AI (Hugging Face) & On-Device 4K Upscale, Face & Deblur",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "LUNA Enhancer",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "Cloud AI (Hugging Face) & On-Device 4K Upscale, Face & Deblur",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFD5E4F0),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(ObsidianSurfaceHigh, LunaMintContainer)
+                            )
+                        )
+                        .border(1.dp, CyberCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenEnhancer)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("home_enhancer_card"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(CyberCyan, LunaMint))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = ObsidianBackground,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "LUNA Enhancer",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Cloud AI (Hugging Face) & On-Device 4K Upscale, Face & Deblur",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFD5E4F0),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -338,79 +528,157 @@ fun HomeScreen(
                 Text(
                     text = "Latest projects",
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = if (christmasThemeEnabled) Color.White else MaterialTheme.colorScheme.onBackground,
                 )
-                TextButton(
-                    onClick = onImportCcClick,
-                    modifier = Modifier.testTag("home_add_xml_cc_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CollectionsBookmark,
-                        contentDescription = null,
-                        tint = CyberCyan,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "+ Add XML CC",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = CyberCyan,
-                    )
+                if (christmasThemeEnabled) {
+                    LiquidGlassContainer(
+                        shape = RoundedCornerShape(50),
+                        reduceMotion = reduceMotionEnabled,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clickable(onClick = onImportCcClick)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("home_add_xml_cc_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CollectionsBookmark,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "+ Add XML CC",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                } else {
+                    TextButton(
+                        onClick = onImportCcClick,
+                        modifier = Modifier.testTag("home_add_xml_cc_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CollectionsBookmark,
+                            contentDescription = null,
+                            tint = CyberCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "+ Add XML CC",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CyberCyan,
+                        )
+                    }
                 }
             }
         }
 
-        // Dashed "+ Create New Project" Card (Screenshot 2)
+        // Dashed "+ Create New Project" Card
         item {
-            val dashColor = OutlineStrong
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(ObsidianSurface)
-                    .drawBehind {
-                        drawRoundRect(
-                            color = dashColor,
-                            cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                            style = Stroke(
-                                width = 1.8.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f),
-                            ),
+            if (christmasThemeEnabled) {
+                DashedLiquidGlassContainer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    cornerRadius = 24.dp,
+                    reduceMotion = reduceMotionEnabled,
+                    dashColor = Color(0xFFFFE58F).copy(alpha = 0.55f),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onRequestCreateDialog)
+                            .padding(horizontal = 24.dp, vertical = 20.dp)
+                            .testTag("create_new_project_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = ObsidianBackground,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column {
+                            Text(
+                                text = "Create New Project",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Multi-track timeline with XML CC & 3D .cube",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                        }
+                    }
+                }
+            } else {
+                val dashColor = OutlineStrong
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(ObsidianSurface)
+                        .drawBehind {
+                            drawRoundRect(
+                                color = dashColor,
+                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                                style = Stroke(
+                                    width = 1.8.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f),
+                                ),
+                            )
+                        }
+                        .clickable(onClick = onRequestCreateDialog)
+                        .padding(horizontal = 24.dp, vertical = 20.dp)
+                        .testTag("create_new_project_card"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(LunaMint),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = ObsidianBackground,
+                            modifier = Modifier.size(26.dp),
                         )
                     }
-                    .clickable(onClick = onRequestCreateDialog)
-                    .padding(horizontal = 24.dp, vertical = 20.dp)
-                    .testTag("create_new_project_card"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(LunaMint),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        tint = ObsidianBackground,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column {
-                    Text(
-                        text = "Create New Project",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Multi-track timeline with XML CC & 3D .cube",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column {
+                        Text(
+                            text = "Create New Project",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Multi-track timeline with XML CC & 3D .cube",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -418,28 +686,54 @@ fun HomeScreen(
         // Saved Projects List (unlimited local autosaved projects; 0 dummy projects)
         if (recentProjects.isEmpty()) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(ObsidianSurfaceContainer)
-                        .border(1.dp, OutlineSubtle, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 18.dp, vertical = 20.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No saved projects yet — create a project above and edits autosave automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
+                if (christmasThemeEnabled) {
+                    LiquidGlassContainer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        reduceMotion = reduceMotionEnabled,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 20.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No saved projects yet — create a project above and edits autosave automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.90f),
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianSurfaceContainer)
+                            .border(1.dp, OutlineSubtle, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 18.dp, vertical = 20.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "No saved projects yet — create a project above and edits autosave automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         } else {
             items(recentProjects, key = { it.id }) { project ->
                 ProjectSummaryCard(
                     project = project,
+                    christmasThemeEnabled = christmasThemeEnabled,
+                    reduceMotionEnabled = reduceMotionEnabled,
                     onClick = { onOpenProject(project) },
                     onDeleteClick = { pendingDeleteProject = project },
                 )
@@ -506,13 +800,23 @@ private fun LunaCrescentMark(modifier: Modifier = Modifier) {
 @Composable
 private fun TemplateCircleItem(
     preset: CcPreset,
+    christmasThemeEnabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val badgeColors = when {
-        preset.presetFormat == "CUBE_LUT" -> listOf(LunaMint, CyberCyan)
-        preset.shakeIntensity > 0.2 -> listOf(ElectricViolet, CyberCyan)
-        preset.glowIntensity > 0.25 -> listOf(StudioAmber, ElectricViolet)
-        else -> listOf(LunaMint, ElectricViolet)
+    val badgeColors = if (christmasThemeEnabled) {
+        listOf(
+            Color(0xFFFFF1A8),
+            Color(0xFFF5C451),
+            Color(0xFFD4941E),
+            Color(0xFFFFE082),
+        )
+    } else {
+        when {
+            preset.presetFormat == "CUBE_LUT" -> listOf(LunaMint, CyberCyan)
+            preset.shakeIntensity > 0.2 -> listOf(ElectricViolet, CyberCyan)
+            preset.glowIntensity > 0.25 -> listOf(StudioAmber, ElectricViolet)
+            else -> listOf(LunaMint, ElectricViolet)
+        }
     }
 
     Column(
@@ -540,7 +844,7 @@ private fun TemplateCircleItem(
         Text(
             text = preset.name,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = if (christmasThemeEnabled) Color.White else MaterialTheme.colorScheme.onSurface,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -551,6 +855,8 @@ private fun TemplateCircleItem(
 @Composable
 private fun ProjectSummaryCard(
     project: LunaProjectSummary,
+    christmasThemeEnabled: Boolean,
+    reduceMotionEnabled: Boolean,
     onClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
@@ -570,108 +876,129 @@ private fun ProjectSummaryCard(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(ObsidianSurfaceContainer)
-            .border(1.dp, OutlineSubtle, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(12.dp)
-            .testTag("project_card_${project.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Thumbnail with duration pill
+    val rowContent: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(12.dp)
+                .testTag("project_card_${project.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Thumbnail with duration pill
+            Box(
+                modifier = Modifier
+                    .size(width = 96.dp, height = 82.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(ObsidianSurfaceHigh, LunaMintContainer)
+                        )
+                    ),
+            ) {
+                if (thumbBitmap != null) {
+                    Image(
+                        bitmap = thumbBitmap!!,
+                        contentDescription = project.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.MovieFilter,
+                        contentDescription = null,
+                        tint = LunaMint.copy(alpha = 0.8f),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(30.dp),
+                    )
+                }
+                Surface(
+                    color = ObsidianBackground.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp),
+                ) {
+                    Text(
+                        text = durationLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = project.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (christmasThemeEnabled) Color.White else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (project.activePresetName.isBlank()) "No CC" else "CC: ${project.activePresetName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (christmasThemeEnabled) Color(0xFFFFE58F) else CyberCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    ProjectMetaItem(Icons.Filled.AspectRatio, project.aspectPreset.label, christmasThemeEnabled)
+                    ProjectMetaItem(Icons.Filled.CropFree, project.resolutionLabel, christmasThemeEnabled)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    ProjectMetaItem(Icons.Filled.Layers, "${project.layerCount} layers", christmasThemeEnabled)
+                    ProjectMetaItem(Icons.Filled.Speed, "${project.fps}fps", christmasThemeEnabled)
+                }
+            }
+
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("delete_project_${project.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = "Delete project ${project.title}",
+                    tint = if (christmasThemeEnabled) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    if (christmasThemeEnabled) {
+        LiquidGlassContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(24.dp),
+            reduceMotion = reduceMotionEnabled,
+        ) {
+            rowContent()
+        }
+    } else {
         Box(
             modifier = Modifier
-                .size(width = 96.dp, height = 82.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(ObsidianSurfaceHigh, LunaMintContainer)
-                    )
-                ),
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(ObsidianSurfaceContainer)
+                .border(1.dp, OutlineSubtle, RoundedCornerShape(18.dp)),
         ) {
-            if (thumbBitmap != null) {
-                Image(
-                    bitmap = thumbBitmap!!,
-                    contentDescription = project.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.MovieFilter,
-                    contentDescription = null,
-                    tint = LunaMint.copy(alpha = 0.8f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(30.dp),
-                )
-            }
-            Surface(
-                color = ObsidianBackground.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp),
-            ) {
-                Text(
-                    text = durationLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = project.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (project.activePresetName.isBlank()) "No CC" else "CC: ${project.activePresetName}",
-                style = MaterialTheme.typography.labelSmall,
-                color = CyberCyan,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                ProjectMetaItem(Icons.Filled.AspectRatio, project.aspectPreset.label)
-                ProjectMetaItem(Icons.Filled.CropFree, project.resolutionLabel)
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                ProjectMetaItem(Icons.Filled.Layers, "${project.layerCount} layers")
-                ProjectMetaItem(Icons.Filled.Speed, "${project.fps}fps")
-            }
-        }
-
-        IconButton(
-            onClick = onDeleteClick,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("delete_project_${project.id}"),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.DeleteOutline,
-                contentDescription = "Delete project ${project.title}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            rowContent()
         }
     }
 }
@@ -680,19 +1007,21 @@ private fun ProjectSummaryCard(
 private fun ProjectMetaItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    christmasThemeEnabled: Boolean = false,
 ) {
+    val tint = if (christmasThemeEnabled) Color.White.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = tint,
             modifier = Modifier.size(14.dp),
         )
         Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = tint,
         )
     }
 }

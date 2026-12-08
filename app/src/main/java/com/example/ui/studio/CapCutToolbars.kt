@@ -157,6 +157,7 @@ fun CapCutClipSelectedBar(
     onFreeze: () -> Unit,
     onReverseToggle: () -> Unit,
     onSmoothReverse: () -> Unit,
+    onUnboomerang: () -> Unit = onSmoothReverse,
     onResetClipAll: () -> Unit,
     onOpenSheet: (ActiveEditorSheet) -> Unit,
     modifier: Modifier = Modifier,
@@ -258,23 +259,34 @@ fun CapCutClipSelectedBar(
                 highlightColor = if (clip.isFrozen) CyberCyan else Color.White,
                 onClick = onFreeze,
             )
+            val isBoomerang = clip.smoothReverseRole != com.example.data.model.SmoothReverseRole.NONE
+            val isPureReversed = clip.isReversed && !isBoomerang
             ToolbarActionItem(
                 icon = Icons.Filled.Restore,
-                label = if (clip.isReversed) "Un-reverse" else "Reverse",
+                label = if (isPureReversed) "Un-reverse" else "Reverse",
                 tag = "clip_tool_reverse",
-                highlightColor = if (clip.isReversed) CyberCyan else Color.White,
+                highlightColor = if (isPureReversed) CyberCyan else Color.White,
                 onClick = onReverseToggle,
             )
-            val isBoomerang = clip.smoothReverseRole != com.example.data.model.SmoothReverseRole.NONE
             ToolbarActionItem(
                 icon = Icons.Filled.Repeat,
-                label = if (isBoomerang) "Boomerang Edit" else "Boomerang",
+                label = if (isBoomerang) "Un-boomerang" else "Boomerang",
                 tag = "clip_tool_smooth_reverse",
                 highlightColor = if (isBoomerang) LunaMint else Color.White,
                 onClick = {
-                    if (isBoomerang) onOpenSheet(ActiveEditorSheet.SMOOTH_REVERSE) else onSmoothReverse()
+                    if (isBoomerang) onUnboomerang() else onSmoothReverse()
                 },
             )
+            if (isBoomerang) {
+                val loopCount = (clip.smoothReverseConfig?.loopCount ?: 1).coerceIn(1, 5)
+                ToolbarActionItem(
+                    icon = Icons.Filled.Tune,
+                    label = "Loops ${loopCount}x",
+                    tag = "clip_tool_boomerang_loops",
+                    highlightColor = LunaMint,
+                    onClick = { onOpenSheet(ActiveEditorSheet.SMOOTH_REVERSE) },
+                )
+            }
             ToolbarActionItem(Icons.Filled.Vignette, "Mask", "clip_tool_mask") {
                 onOpenSheet(ActiveEditorSheet.MASK)
             }

@@ -210,6 +210,20 @@ object KeyframeEvaluator {
         }
         return null
     }
+
+    fun activeOrNearestSegment(keyframes: List<KeyframeNode>, localTimeMs: Long): Pair<KeyframeNode, KeyframeNode>? {
+        val sorted = keyframes.sortedBy { it.timeMs }
+        if (sorted.size < 2) return null
+        surroundingSegment(sorted, localTimeMs)?.let { return it }
+        return if (localTimeMs < sorted.first().timeMs) {
+            sorted[0] to sorted[1]
+        } else {
+            sorted[sorted.lastIndex - 1] to sorted.last()
+        }
+    }
+
+    fun snapThresholdMs(clipDurationMs: Long): Long =
+        minOf(120L, (clipDurationMs.coerceAtLeast(100L) / 5L).coerceAtLeast(30L))
 }
 
 @Serializable
@@ -285,6 +299,17 @@ object TextKeyframeEvaluator {
             if (localTimeMs in a.timeMs..b.timeMs) return a to b
         }
         return null
+    }
+
+    fun activeOrNearestSegment(keyframes: List<TextKeyframeNode>, localTimeMs: Long): Pair<TextKeyframeNode, TextKeyframeNode>? {
+        val sorted = keyframes.sortedBy { it.timeMs }
+        if (sorted.size < 2) return null
+        surroundingSegment(sorted, localTimeMs)?.let { return it }
+        return if (localTimeMs < sorted.first().timeMs) {
+            sorted[0] to sorted[1]
+        } else {
+            sorted[sorted.lastIndex - 1] to sorted.last()
+        }
     }
 }
 

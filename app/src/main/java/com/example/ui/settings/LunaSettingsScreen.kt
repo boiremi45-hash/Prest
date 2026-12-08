@@ -41,6 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -159,6 +161,63 @@ fun LunaSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Section Header: HOME APPEARANCE (CHRISTMAS THEME)
+            item {
+                Text(
+                    text = "HOME THEME • CHRISTMAS",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xFFFFE58F),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            item {
+                SettingsCard(
+                    title = "Christmas Home & Opening Splash",
+                    subtitle = "Opening animation splash, Christmas tree Home background & Liquid Glass UI",
+                ) {
+                    SettingsSwitchRow(
+                        title = "Show Opening Animation",
+                        subtitle = "Play full-screen Christmas welcome video with music once on app launch",
+                        checked = appSettings.showOpeningAnimation,
+                        enabled = true,
+                        testTag = "settings_show_opening_animation_switch",
+                        onCheckedChange = { coordinator.setShowOpeningAnimation(it) },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsSwitchRow(
+                        title = "Christmas Theme",
+                        subtitle = "Animated tree background, 55% contrast scrim, Liquid Glass cards & gold template rings",
+                        checked = appSettings.christmasThemeEnabled,
+                        enabled = true,
+                        testTag = "settings_christmas_theme_switch",
+                        onCheckedChange = { coordinator.setChristmasThemeEnabled(it) },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsSwitchRow(
+                        title = "Animated Background",
+                        subtitle = if (appSettings.reduceMotionEnabled) {
+                            "Paused while Reduce Motion is ON (static first frame shown)"
+                        } else {
+                            "Loop muted snow & twinkling lights; shows static first frame when OFF"
+                        },
+                        checked = appSettings.animatedBackgroundEnabled,
+                        enabled = appSettings.christmasThemeEnabled && !appSettings.reduceMotionEnabled,
+                        testTag = "settings_animated_bg_switch",
+                        onCheckedChange = { coordinator.setAnimatedBackgroundEnabled(it) },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsSwitchRow(
+                        title = "Reduce Motion",
+                        subtitle = "Low-end device mode: shows static first frame & disables glass blur",
+                        checked = appSettings.reduceMotionEnabled,
+                        enabled = appSettings.christmasThemeEnabled,
+                        testTag = "settings_reduce_motion_switch",
+                        onCheckedChange = { coordinator.setReduceMotionEnabled(it) },
+                    )
+                }
+            }
+
             // Section Header: LUNA AI CHAT EDITOR (GEMINI)
             item {
                 Text(
@@ -720,5 +779,52 @@ private fun SettingsCard(
         )
         Spacer(modifier = Modifier.height(10.dp))
         content()
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ObsidianSurfaceHigh)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (enabled) Color.White else Color.White.copy(alpha = 0.45f),
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.45f),
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ObsidianBackground,
+                checkedTrackColor = LunaMint,
+                uncheckedThumbColor = Color(0xFFD0D5E8),
+                uncheckedTrackColor = ObsidianSurface,
+            ),
+            modifier = Modifier.testTag(testTag),
+        )
     }
 }

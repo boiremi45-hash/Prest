@@ -69,6 +69,19 @@ class LunaEnhancerCoordinator private constructor(context: Context) {
     private var cancelRequested = false
     private var activeQueueJob: Job? = null
 
+    @Volatile
+    private var hasPlayedOpeningThisLaunch = false
+
+    fun consumeOpeningSplashForThisLaunch(): Boolean {
+        if (hasPlayedOpeningThisLaunch) return false
+        hasPlayedOpeningThisLaunch = true
+        return appSettings.value.showOpeningAnimation
+    }
+
+    fun resetOpeningSplashForNextColdStart() {
+        hasPlayedOpeningThisLaunch = false
+    }
+
     fun clearStatusFeedback() {
         _statusFeedback.value = null
     }
@@ -90,6 +103,22 @@ class LunaEnhancerCoordinator private constructor(context: Context) {
 
     fun updateCloudModel(model: CloudModelChoice) {
         tokenStore.updateSettings { it.copy(cloudModel = model) }
+    }
+
+    fun setChristmasThemeEnabled(enabled: Boolean) {
+        tokenStore.updateSettings { it.copy(christmasThemeEnabled = enabled) }
+    }
+
+    fun setAnimatedBackgroundEnabled(enabled: Boolean) {
+        tokenStore.updateSettings { it.copy(animatedBackgroundEnabled = enabled) }
+    }
+
+    fun setReduceMotionEnabled(enabled: Boolean) {
+        tokenStore.updateSettings { it.copy(reduceMotionEnabled = enabled) }
+    }
+
+    fun setShowOpeningAnimation(enabled: Boolean) {
+        tokenStore.updateSettings { it.copy(showOpeningAnimation = enabled) }
     }
 
     fun saveHuggingFaceToken(rawToken: String): Result<String> {

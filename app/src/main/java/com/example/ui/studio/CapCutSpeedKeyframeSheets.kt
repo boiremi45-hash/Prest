@@ -685,6 +685,9 @@ fun TransformToolSheet(
     onAddKeyframe: () -> Unit,
     onDeleteKeyframe: () -> Unit,
     onDeleteAllKeyframes: () -> Unit,
+    onAddStartKeyframe: (() -> Unit)? = null,
+    onAddEndKeyframe: (() -> Unit)? = null,
+    onOpenGraphs: (() -> Unit)? = null,
     onFillCanvas: () -> Unit,
     onReset: () -> Unit,
     onUpdateTransform: (TransformSettings, Float) -> Unit,
@@ -809,6 +812,36 @@ fun TransformToolSheet(
                         ) {
                             Text("Delete All", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         }
+                    }
+                }
+                if (onAddStartKeyframe != null) {
+                    OutlinedButton(
+                        onClick = onAddStartKeyframe,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LunaMint),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp).testTag("transform_start_kf"),
+                    ) {
+                        Text("Start KF", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (onAddEndKeyframe != null) {
+                    OutlinedButton(
+                        onClick = onAddEndKeyframe,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = LunaMint),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp).testTag("transform_end_kf"),
+                    ) {
+                        Text("End KF", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (keyframeCount >= 2 && onOpenGraphs != null) {
+                    OutlinedButton(
+                        onClick = onOpenGraphs,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CyberCyan),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp).testTag("transform_open_graphs"),
+                    ) {
+                        Text("Graphs", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1335,6 +1368,7 @@ fun SmoothReverseSettingsSheet(
     clip: VideoClipSegment,
     onUpdateConfig: (groupId: String, config: SmoothReverseConfig) -> Unit,
     onUndo: () -> Unit,
+    onUnboomerang: () -> Unit = onUndo,
     onClose: () -> Unit,
 ) {
     val groupId = clip.smoothReverseGroupId
@@ -1400,12 +1434,12 @@ fun SmoothReverseSettingsSheet(
             ) {
                 OutlinedButton(
                     onClick = {
-                        onUndo()
+                        onUnboomerang()
                         onClose()
                     },
                     modifier = Modifier.weight(1f).testTag("smooth_reverse_undo_button"),
                 ) {
-                    Text("Undo Effect", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Un-boomerang", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
                     onClick = {

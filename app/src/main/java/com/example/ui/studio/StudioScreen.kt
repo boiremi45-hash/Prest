@@ -259,6 +259,7 @@ fun StudioScreen(
     onReverseClip: () -> Unit,
     onReverseMultipleClips: (List<String>, Boolean, Boolean) -> Unit,
     onSmoothAutoReverse: () -> Unit,
+    onUnboomerang: () -> Unit = onSmoothAutoReverse,
     onUpdateSmoothReverseConfig: (String, SmoothReverseConfig) -> Unit,
     onResetClipAll: () -> Unit,
     onMoveClipToOverlay: () -> Unit,
@@ -281,6 +282,7 @@ fun StudioScreen(
     onUpdateAnimation: (AnimationSettings) -> Unit,
     onToggleKeyframeMode: () -> Unit,
     onAddTransformKeyframe: () -> Unit,
+    onAddTransformKeyframeAtEdge: (Boolean) -> Unit = {},
     onDeleteTransformKeyframe: () -> Unit,
     onDeleteAllTransformKeyframes: () -> Unit,
     onToggleKeyframe: () -> Unit,
@@ -448,9 +450,11 @@ fun StudioScreen(
         if (!isPlayheadOnSelectedTarget) {
             false
         } else if (selectedTextTrack != null) {
-            selectedTextTrack.keyframes.any { it.id == selectedKeyframeId || abs(it.timeMs - selectedTextLocalMs) < 140L }
+            val snapMs = KeyframeEvaluator.snapThresholdMs((selectedTextTrack.endMs - selectedTextTrack.startMs).coerceAtLeast(100L))
+            selectedTextTrack.keyframes.any { it.id == selectedKeyframeId || abs(it.timeMs - selectedTextLocalMs) < snapMs }
         } else {
-            activeClip.keyframes.any { it.id == selectedKeyframeId || abs(it.timeMs - localPlayheadMs) < 140L }
+            val snapMs = KeyframeEvaluator.snapThresholdMs(activeClip.timelineDurationMs())
+            activeClip.keyframes.any { it.id == selectedKeyframeId || abs(it.timeMs - localPlayheadMs) < snapMs }
         }
     }
     val betweenKeyframesSeg: Pair<String, EasingGraph>? = remember(
@@ -460,10 +464,10 @@ fun StudioScreen(
         selectedTextLocalMs,
     ) {
         if (selectedTextTrack != null) {
-            TextKeyframeEvaluator.surroundingSegment(selectedTextTrack.keyframes, selectedTextLocalMs)
+            TextKeyframeEvaluator.activeOrNearestSegment(selectedTextTrack.keyframes, selectedTextLocalMs)
                 ?.first?.let { it.id to it.easingToNext }
         } else {
-            KeyframeEvaluator.surroundingSegment(activeClip.keyframes, localPlayheadMs)
+            KeyframeEvaluator.activeOrNearestSegment(activeClip.keyframes, localPlayheadMs)
                 ?.first?.let { it.id to it.easingToNext }
         }
     }
@@ -1990,6 +1994,7 @@ fun StudioScreen(
             onReverseClip = onReverseClip,
             onReverseMultipleClips = onReverseMultipleClips,
             onSmoothAutoReverse = onSmoothAutoReverse,
+            onUnboomerang = onUnboomerang,
             onUpdateSmoothReverseConfig = onUpdateSmoothReverseConfig,
             onResetClipAll = onResetClipAll,
             onToggleBeat = onToggleBeat,
@@ -1997,6 +2002,7 @@ fun StudioScreen(
             onSetSegmentGraph = onSetSegmentGraph,
             onToggleKeyframeMode = onToggleKeyframeMode,
             onAddTransformKeyframe = onAddTransformKeyframe,
+            onAddTransformKeyframeAtEdge = onAddTransformKeyframeAtEdge,
             onDeleteTransformKeyframe = onDeleteTransformKeyframe,
             onDeleteAllTransformKeyframes = onDeleteAllTransformKeyframes,
             onToggleKeyframe = onToggleKeyframe,
@@ -2244,6 +2250,7 @@ private fun StudioBottomPanelHost(
     onReverseClip: () -> Unit,
     onReverseMultipleClips: (List<String>, Boolean, Boolean) -> Unit,
     onSmoothAutoReverse: () -> Unit,
+    onUnboomerang: () -> Unit,
     onUpdateSmoothReverseConfig: (String, SmoothReverseConfig) -> Unit,
     onResetClipAll: () -> Unit,
     onToggleBeat: () -> Unit,
@@ -2251,6 +2258,7 @@ private fun StudioBottomPanelHost(
     onSetSegmentGraph: (String, EasingGraph) -> Unit,
     onToggleKeyframeMode: () -> Unit,
     onAddTransformKeyframe: () -> Unit,
+    onAddTransformKeyframeAtEdge: (Boolean) -> Unit,
     onDeleteTransformKeyframe: () -> Unit,
     onDeleteAllTransformKeyframes: () -> Unit,
     onToggleKeyframe: () -> Unit,
@@ -2479,6 +2487,7 @@ private fun StudioBottomPanelHost(
                             onFreeze = onFreezeClip,
                             onReverseToggle = onReverseClip,
                             onSmoothReverse = onSmoothAutoReverse,
+                            onUnboomerang = onUnboomerang,
                             onResetClipAll = onResetClipAll,
                             onOpenSheet = onChangeActiveSheet,
                         )
@@ -2551,6 +2560,11 @@ private fun StudioBottomPanelHost(
                         onAddKeyframe = onAddTransformKeyframe,
                         onDeleteKeyframe = onDeleteTransformKeyframe,
                         onDeleteAllKeyframes = onDeleteAllTransformKeyframes,
+                        onAddStartKeyframe = { onAddTransformKeyframeAtEdge(false) },
+                        onAddEndKeyframe = { onAddTransformKeyframeAtEdge(true) },
+                        onOpenGraphs = if (selText.keyframes.size >= 2) {
+                            { onChangeActiveSheet(ActiveEditorSheet.GRAPHS) }
+                        } else null,
                         onFillCanvas = onFillCanvas,
                         onReset = { onUpdateTextTransform(0f, -0.55f, 100f, 0f, 1f, true) },
                         onUpdateTransform = { tr, op ->
@@ -2622,7 +2636,8 @@ private fun StudioBottomPanelHost(
                         keyframeModeEnabled = keyframeModeEnabled,
                         keyframeCount = activeClip.keyframes.size,
                         isOnKeyframe = isPlayheadOnSelectedTarget && activeClip.keyframes.any {
-                            it.id == selectedKeyframeId || abs(it.timeMs - localPlayheadMs) < 140L
+                            val snapMs = KeyframeEvaluator.snapThresholdMs(activeClip.timelineDurationMs())
+                            it.id == selectedKeyframeId || abs(it.timeMs - localPlayheadMs) < snapMs
                         },
                         hasSelectedKeyframe = selectedKeyframeId != null && activeClip.keyframes.any { it.id == selectedKeyframeId },
                         isPlayheadOnTarget = isPlayheadOnSelectedTarget,
@@ -2631,6 +2646,11 @@ private fun StudioBottomPanelHost(
                         onAddKeyframe = onAddTransformKeyframe,
                         onDeleteKeyframe = onDeleteTransformKeyframe,
                         onDeleteAllKeyframes = onDeleteAllTransformKeyframes,
+                        onAddStartKeyframe = { onAddTransformKeyframeAtEdge(false) },
+                        onAddEndKeyframe = { onAddTransformKeyframeAtEdge(true) },
+                        onOpenGraphs = if (activeClip.keyframes.size >= 2) {
+                            { onChangeActiveSheet(ActiveEditorSheet.GRAPHS) }
+                        } else null,
                         onFillCanvas = onFillCanvas,
                         onReset = onResetTransform,
                         onUpdateTransform = { tr, _ -> onUpdateTransform(tr) },
@@ -2891,6 +2911,7 @@ private fun StudioBottomPanelHost(
             clip = activeClip,
             onUpdateConfig = onUpdateSmoothReverseConfig,
             onUndo = onUndo,
+            onUnboomerang = onUnboomerang,
             onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
         )
         ActiveEditorSheet.TIMESLICE -> TimesliceToolSheet(
@@ -3026,8 +3047,13 @@ private fun StudioModalHost(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val progressTitle = if (reverseProgress.isBoomerang) {
+                        "Boomerang • ${reverseProgress.clipName}"
+                    } else {
+                        "Reversing ${reverseProgress.clipName} (${reverseProgress.currentClipIndex}/${reverseProgress.totalClips})"
+                    }
                     Text(
-                        text = "Reversing ${reverseProgress.clipName} (${reverseProgress.currentClipIndex}/${reverseProgress.totalClips})",
+                        text = progressTitle,
                         style = MaterialTheme.typography.titleSmall,
                         color = Color.White,
                         maxLines = 1,
@@ -3036,7 +3062,7 @@ private fun StudioModalHost(
                     LinearProgressIndicator(
                         progress = { (reverseProgress.percent / 100f).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                        color = CyberCyan,
+                        color = if (reverseProgress.isBoomerang) LunaMint else CyberCyan,
                         trackColor = ObsidianSurfaceContainer,
                     )
                     Row(
@@ -3044,7 +3070,11 @@ private fun StudioModalHost(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(reverseProgress.statusLabel, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        Text("${reverseProgress.percent}%", style = MaterialTheme.typography.labelMedium, color = CyberCyan)
+                        Text(
+                            "${reverseProgress.percent}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (reverseProgress.isBoomerang) LunaMint else CyberCyan,
+                        )
                     }
                 }
             }

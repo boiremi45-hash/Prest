@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.domain.enhancer.CloudModelChoice
 import com.example.domain.enhancer.EnhanceQueueStatus
 import com.example.domain.enhancer.EnhanceResolution
+import com.example.domain.enhancer.EnhancerAppSettings
 import com.example.domain.enhancer.EnhancerComputeMode
 import com.example.domain.enhancer.EnhancerPresets
 import com.example.domain.enhancer.EnhancerVideoProcessor
@@ -208,5 +209,31 @@ class EnhancerEngineTest {
         assertFalse(joined.contains("NOVA"))
         assertFalse(joined.contains("REPLICATE"))
         assertFalse(joined.contains("DEMO"))
+    }
+
+    @Test
+    fun `EnhancerAppSettings controls Christmas animated video vs static first frame fallback`() {
+        val defaults = EnhancerAppSettings()
+        assertTrue(defaults.christmasThemeEnabled)
+        assertTrue(defaults.animatedBackgroundEnabled)
+        assertFalse(defaults.reduceMotionEnabled)
+        assertTrue(defaults.showOpeningAnimation)
+        assertTrue(defaults.shouldPlayAnimatedChristmasVideo())
+        assertFalse(defaults.shouldShowStaticChristmasFrame())
+
+        val animatedOff = defaults.copy(animatedBackgroundEnabled = false)
+        assertFalse(animatedOff.shouldPlayAnimatedChristmasVideo())
+        assertTrue(animatedOff.shouldShowStaticChristmasFrame())
+
+        val reduceMotionOn = defaults.copy(reduceMotionEnabled = true)
+        assertFalse(reduceMotionOn.shouldPlayAnimatedChristmasVideo())
+        assertTrue(reduceMotionOn.shouldShowStaticChristmasFrame())
+
+        val themeOff = defaults.copy(christmasThemeEnabled = false)
+        assertFalse(themeOff.shouldPlayAnimatedChristmasVideo())
+        assertFalse(themeOff.shouldShowStaticChristmasFrame())
+
+        val openingOff = defaults.copy(showOpeningAnimation = false)
+        assertFalse(openingOff.showOpeningAnimation)
     }
 }

@@ -1161,6 +1161,105 @@ class CapCutEngineTest {
         assertEquals(4_000L, sync.computeScrollTimelineMs(scrollPx = px, maxScrollPx = 1_000, pxPerSec = 100f, maxDurationMs = 10_000L))
         assertEquals(180L, sync.computeAudioDriftMs(playerPositionMs = 1_000L, expectedMediaMs = 1_180L))
     }
+
+    @Test
+    fun reverseProcessor_sortsChronologicallyReversesInMemoryAndPreservesSmooth60fpsTimestamps() {
+        // Out-of-order B-frame decode timestamps get sorted ascending BEFORE reversal
+        val rawDecoded = listOf(100_000L, 66_667L, 33_333L, 83_333L, 50_000L, 16_667L, 0L)
+        val reversed = com.example.domain.video.VideoReverseProcessor.sortAndReverseChronologically(rawDecoded) { it }
+        assertEquals(listOf(100_000L, 83_333L, 66_667L, 50_000L, 33_333L, 16_667L, 0L), reversed)
+
+        // 60fps gap threshold accepts 16,666us & 16,667us deltas without dropping frames
+        val gap60 = com.example.domain.video.VideoReverseProcessor.computeDecodeGapThresholdUs(16_667L)
+        assertTrue(gap60 < 16_666L)
+
+        // 0.3s @ 60fps = 18 frames: strictly increasing monotonic PTS across [0..~283ms]
+        val schedule = com.example.domain.video.VideoReverseProcessor.computeSequentialEncodePtsNs(
+            frameCount = 18,
+            totalDurationMs = 300L,
+        )
+        assertEquals(18, schedule.size)
+        assertEquals(0L, schedule.first())
+        for (i in 1 until schedule.size) {
+            assertTrue("Non-monotonic PTS at $i", schedule[i] > schedule[i - 1])
+        }
+        assertTrue(schedule.last() in 270_000_000L..295_000_000L)
+    }
+
+    @Test
+    fun unboomerangRestoreClip_separatesReverseAndRestoresSingleOriginalClipCleanly() {
+        val originalClip = VideoClipSegment(
+            id = "clip-orig",
+            sourceUriString = "file:///tmp/ronaldo.mp4",
+            displayName = "Ronaldo.mp4",
+            timelineStartMs = 1_000L,
+            trimStartMs = 400L,
+            trimEndMs = 2_400L,
+            sourceDurationMs = 5_000L,
+        )
+        val boomSeq = com.example.ui.studio.StudioViewModel.buildBoomerangSequence(
+            sourceClip = originalClip,
+            reversedUriString = "file:///tmp/boom_ronaldo.mp4",
+            groupId = "boom-grp",
+            loopCount = 1,
+        )
+        assertEquals(3, boomSeq.size)
+        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, boomSeq[0].smoothReverseRole)
+        assertEquals(com.example.data.model.SmoothReverseRole.REVERSED, boomSeq[1].smoothReverseRole)
+
+        val restored = com.example.ui.studio.StudioViewModel.unboomerangRestoreClip(
+            firstOrig = boomSeq[0],
+            timelineStartMs = 1_000L,
+        )
+        assertEquals("Ronaldo.mp4", restored.displayName)
+        assertEquals(com.example.data.model.SmoothReverseRole.NONE, restored.smoothReverseRole)
+        assertEquals(null, restored.smoothReverseGroupId)
+        assertEquals(null, restored.smoothReverseConfig)
+        assertEquals(null, restored.reversedUriString)
+        assertTrue(!restored.isReversed)
+        assertEquals(400L, restored.trimStartMs)
+        assertEquals(2_400L, restored.trimEndMs)
+        assertEquals(2_000L, restored.timelineDurationMs())
+    }
+
+    @Test
+    fun short03sSplitClip_supportsStartEndTransformKeyframesAndCubicInGraph() {
+        // 0.3s = 300ms split clip: threshold must remain small enough so Start (0ms) and End (300ms) never collide
+        val snap300 = com.example.data.model.KeyframeEvaluator.snapThresholdMs(300L)
+        assertTrue(snap300 in 30L..60L)
+
+        val kfStart = com.example.data.model.KeyframeNode(
+            id = "kf-start",
+            timeMs = 0L,
+            easingToNext = com.example.data.model.EasingGraph.CUBIC_IN,
+            posX = 0f,
+            posY = 0f,
+            zoomPercent = 100f,
+        )
+        val kfEnd = com.example.data.model.KeyframeNode(
+            id = "kf-end",
+            timeMs = 300L,
+            easingToNext = com.example.data.model.EasingGraph.LINEAR,
+            posX = 0f,
+            posY = 0.80f, // Position Y: 0 -> 80
+            zoomPercent = 180f, // Zoom: 100% -> 180%
+        )
+        val kfs = listOf(kfStart, kfEnd)
+
+        // activeOrNearestSegment stays available even at start/end endpoints
+        assertEquals("kf-start", com.example.data.model.KeyframeEvaluator.activeOrNearestSegment(kfs, 0L)?.first?.id)
+        assertEquals("kf-start", com.example.data.model.KeyframeEvaluator.activeOrNearestSegment(kfs, 300L)?.first?.id)
+
+        // At midpoint 150ms (t=0.5), CUBIC_IN = 0.5^3 = 0.125 => posY = 0.10f, zoom = 110%
+        val midEval = com.example.data.model.KeyframeEvaluator.evaluate(
+            keyframes = kfs,
+            localTimeMs = 150L,
+            baseTransform = com.example.data.model.TransformSettings(),
+            baseOpacity = 1f,
+            baseAdjust = com.example.data.model.AdjustSettings(),
+            baseFilterIntensity = 1f,
+        )
+        assertEquals(0.10f, midEval.posY, 0.002f)
+        assertEquals(110f, midEval.zoomPercent, 0.05f)
+    }
 }
-
-

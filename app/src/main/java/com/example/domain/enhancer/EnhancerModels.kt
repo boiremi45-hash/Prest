@@ -192,7 +192,17 @@ data class EnhancerAppSettings(
     val mode: EnhancerComputeMode = EnhancerComputeMode.ON_DEVICE,
     val spaceId: String = huggingface_config.SPACE_ID,
     val cloudModel: CloudModelChoice = CloudModelChoice.AUTO,
-)
+    val christmasThemeEnabled: Boolean = true,
+    val animatedBackgroundEnabled: Boolean = true,
+    val reduceMotionEnabled: Boolean = false,
+    val showOpeningAnimation: Boolean = true,
+) {
+    fun shouldPlayAnimatedChristmasVideo(): Boolean =
+        christmasThemeEnabled && animatedBackgroundEnabled && !reduceMotionEnabled
+
+    fun shouldShowStaticChristmasFrame(): Boolean =
+        christmasThemeEnabled && (!animatedBackgroundEnabled || reduceMotionEnabled)
+}
 
 data class GlobalEnhancerBannerState(
     val isActive: Boolean = false,

@@ -137,6 +137,10 @@ class SecureTokenStore(context: Context) {
             .putString(KEY_MODE, updated.mode.name)
             .putString(KEY_SPACE_ID, updated.spaceId.trim().ifBlank { huggingface_config.SPACE_ID })
             .putString(KEY_CLOUD_MODEL, updated.cloudModel.name)
+            .putBoolean(KEY_CHRISTMAS_THEME, updated.christmasThemeEnabled)
+            .putBoolean(KEY_ANIMATED_BG, updated.animatedBackgroundEnabled)
+            .putBoolean(KEY_REDUCE_MOTION, updated.reduceMotionEnabled)
+            .putBoolean(KEY_SHOW_OPENING_ANIMATION, updated.showOpeningAnimation)
             .apply()
     }
 
@@ -187,7 +191,19 @@ class SecureTokenStore(context: Context) {
         val cloudModel = settingsPrefs.getString(KEY_CLOUD_MODEL, null)?.let { raw ->
             runCatching { CloudModelChoice.valueOf(raw) }.getOrNull()
         } ?: CloudModelChoice.AUTO
-        return EnhancerAppSettings(mode = mode, spaceId = space, cloudModel = cloudModel)
+        val christmasTheme = settingsPrefs.getBoolean(KEY_CHRISTMAS_THEME, true)
+        val animatedBg = settingsPrefs.getBoolean(KEY_ANIMATED_BG, true)
+        val reduceMotion = settingsPrefs.getBoolean(KEY_REDUCE_MOTION, false)
+        val showOpening = settingsPrefs.getBoolean(KEY_SHOW_OPENING_ANIMATION, true)
+        return EnhancerAppSettings(
+            mode = mode,
+            spaceId = space,
+            cloudModel = cloudModel,
+            christmasThemeEnabled = christmasTheme,
+            animatedBackgroundEnabled = animatedBg,
+            reduceMotionEnabled = reduceMotion,
+            showOpeningAnimation = showOpening,
+        )
     }
 
     private fun loadProjectsFromDisk(): List<EnhancedProjectRecord> {
@@ -236,6 +252,10 @@ class SecureTokenStore(context: Context) {
         private const val KEY_MODE = "enhancer_mode"
         private const val KEY_SPACE_ID = "enhancer_space_id"
         private const val KEY_CLOUD_MODEL = "enhancer_cloud_model"
+        private const val KEY_CHRISTMAS_THEME = "home_christmas_theme_enabled"
+        private const val KEY_ANIMATED_BG = "home_animated_background_enabled"
+        private const val KEY_REDUCE_MOTION = "home_reduce_motion_enabled"
+        private const val KEY_SHOW_OPENING_ANIMATION = "app_show_opening_animation"
 
         const val GEMINI_API_KEYS_URL = "https://aistudio.google.com/apikey"
 

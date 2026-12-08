@@ -89,8 +89,11 @@ import com.example.domain.video.VideoExportManager
 import com.example.ui.chateditor.LunaChatEditorScreen
 import com.example.ui.enhancer.EnhancerScreen
 import com.example.ui.exports.ExportsScreen
+import com.example.ui.home.ChristmasHomeBackground
 import com.example.ui.home.CreateProjectDialog
 import com.example.ui.home.HomeScreen
+import com.example.ui.home.LiquidGlassContainer
+import com.example.ui.home.OpeningSplashOverlay
 import com.example.ui.library.LibraryScreen
 import com.example.ui.settings.LunaSettingsScreen
 import com.example.ui.studio.StudioScreen
@@ -100,6 +103,7 @@ import com.example.ui.theme.LunaMint
 import com.example.ui.theme.LunaMintContainer
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
+import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -165,6 +169,10 @@ fun LunaApp() {
     val enhancerBanner by enhancerCoordinator.globalBanner.collectAsStateWithLifecycle()
     val enhancerFeedback by enhancerCoordinator.statusFeedback.collectAsStateWithLifecycle()
     val enhancerSavedProjects by enhancerCoordinator.savedProjects.collectAsStateWithLifecycle()
+    val enhancerAppSettings by enhancerCoordinator.appSettings.collectAsStateWithLifecycle()
+    var showOpeningSplash by remember {
+        mutableStateOf(enhancerCoordinator.consumeOpeningSplashForThisLaunch())
+    }
     val scope = rememberCoroutineScope()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -178,10 +186,12 @@ fun LunaApp() {
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
+    val isInHome = currentDestination == null || currentDestination.hasRoute(HomeRoute::class)
     val isInEditor = currentDestination?.hasRoute(EditorRoute::class) == true
     val isInEnhancer = currentDestination?.hasRoute(EnhancerRoute::class) == true
     val isInChatEditor = currentDestination?.hasRoute(ChatEditorRoute::class) == true
     val isInSettings = currentDestination?.hasRoute(SettingsRoute::class) == true
+    val showChristmasHomeBg = isInHome && enhancerAppSettings.christmasThemeEnabled
 
     LaunchedEffect(enhancerFeedback, isInEnhancer) {
         val msg = enhancerFeedback ?: return@LaunchedEffect
@@ -285,27 +295,41 @@ fun LunaApp() {
         },
     )
 
-    Scaffold(
-        containerColor = ObsidianBackground,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        bottomBar = {
-            // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor/Enhancer/ChatEditor/Settings so workspace fits cleanly)
-            if (!useNavigationRail && !isInEditor && !isInEnhancer && !isInChatEditor && !isInSettings) {
-                LunaBottomBar(
-                    destinations = destinations,
-                    isSelected = { dest -> currentDestination?.hasRoute(dest.route::class) == true },
-                    onNavigate = { dest -> navigateTop(dest.route) },
-                    onCenterCreateClick = { showCreateProjectDialog = true },
-                )
-            }
-        },
-    ) { innerPadding ->
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianBackground),
+    ) {
+        if (showChristmasHomeBg) {
+            ChristmasHomeBackground(
+                animateVideo = !showOpeningSplash && enhancerAppSettings.shouldPlayAnimatedChristmasVideo(),
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        Scaffold(
+            containerColor = if (showChristmasHomeBg) Color.Transparent else ObsidianBackground,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            bottomBar = {
+                // LUNA floating bottom bar with centered mint '+' button (hidden inside Editor/Enhancer/ChatEditor/Settings so workspace fits cleanly)
+                if (!useNavigationRail && !isInEditor && !isInEnhancer && !isInChatEditor && !isInSettings) {
+                    LunaBottomBar(
+                        destinations = destinations,
+                        isSelected = { dest -> currentDestination?.hasRoute(dest.route::class) == true },
+                        onNavigate = { dest -> navigateTop(dest.route) },
+                        onCenterCreateClick = { showCreateProjectDialog = true },
+                        christmasGlass = showChristmasHomeBg,
+                        reduceMotion = enhancerAppSettings.reduceMotionEnabled,
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
             if (useNavigationRail) {
                 NavigationRail(containerColor = ObsidianSurface) {
                     destinations.forEach { item ->
@@ -423,6 +447,8 @@ fun LunaApp() {
                                 onOpenSettings = {
                                     navController.navigate(SettingsRoute) { launchSingleTop = true }
                                 },
+                                christmasThemeEnabled = enhancerAppSettings.christmasThemeEnabled,
+                                reduceMotionEnabled = enhancerAppSettings.reduceMotionEnabled,
                             )
                         }
 
@@ -550,6 +576,17 @@ fun LunaApp() {
         }
     }
 
+        if (showOpeningSplash) {
+            OpeningSplashOverlay(
+                onDontShowAgainChanged = { dontShowAgain ->
+                    enhancerCoordinator.setShowOpeningAnimation(!dontShowAgain)
+                },
+                onFinished = { showOpeningSplash = false },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+
     if (showCreateProjectDialog) {
         CreateProjectDialog(
             defaultTitle = "LUNA Project ${recentProjects.size + 1}",
@@ -621,6 +658,7 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onUpdateAnimation: (com.example.data.model.AnimationSettings) -> Unit = viewModel::updateSelectedClipAnimation
     val onToggleKeyframeMode: () -> Unit = viewModel::toggleKeyframeMode
     val onAddTransformKeyframe: () -> Unit = viewModel::addTransformKeyframeAtPlayhead
+    val onAddTransformKeyframeAtEdge: (Boolean) -> Unit = viewModel::addTransformKeyframeAtEdge
     val onDeleteTransformKeyframe: () -> Unit = viewModel::deleteCurrentOrSelectedTransformKeyframe
     val onDeleteAllTransformKeyframes: () -> Unit = viewModel::deleteAllTransformKeyframes
     val onToggleKeyframe: () -> Unit = viewModel::toggleKeyframeAtPlayhead
@@ -923,6 +961,7 @@ private fun EditorRouteHost(
             viewModel.reverseMultipleClips(context, ids, isBatchAll, revAudio)
         },
         onSmoothAutoReverse = { viewModel.applySmoothAutoReverse(context) },
+        onUnboomerang = { viewModel.unboomerangSelectedClip(context) },
         onUpdateSmoothReverseConfig = { gid, cfg ->
             viewModel.updateSmoothReverseConfig(context, gid, cfg, commitHistory = false)
         },
@@ -947,6 +986,7 @@ private fun EditorRouteHost(
         onUpdateAnimation = bindings.onUpdateAnimation,
         onToggleKeyframeMode = bindings.onToggleKeyframeMode,
         onAddTransformKeyframe = bindings.onAddTransformKeyframe,
+        onAddTransformKeyframeAtEdge = bindings.onAddTransformKeyframeAtEdge,
         onDeleteTransformKeyframe = bindings.onDeleteTransformKeyframe,
         onDeleteAllTransformKeyframes = bindings.onDeleteAllTransformKeyframes,
         onToggleKeyframe = bindings.onToggleKeyframe,
@@ -1070,44 +1110,48 @@ private fun LunaBottomBar(
     isSelected: (LunaDestination<*>) -> Boolean,
     onNavigate: (LunaDestination<*>) -> Unit,
     onCenterCreateClick: () -> Unit,
+    christmasGlass: Boolean = false,
+    reduceMotion: Boolean = false,
 ) {
-    Surface(
-        color = ObsidianSurface,
-        tonalElevation = 8.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding(),
-    ) {
+    if (christmasGlass) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(68.dp),
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
-            Row(
+            LiquidGlassContainer(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceAround,
+                    .fillMaxWidth()
+                    .height(66.dp),
+                shape = RoundedCornerShape(24.dp),
+                reduceMotion = reduceMotion,
             ) {
-                destinations.take(2).forEach { item ->
-                    BottomBarItem(item, isSelected(item)) { onNavigate(item) }
-                }
-                Spacer(modifier = Modifier.size(60.dp))
-                destinations.drop(2).forEach { item ->
-                    BottomBarItem(item, isSelected(item)) { onNavigate(item) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceAround,
+                ) {
+                    destinations.take(2).forEach { item ->
+                        BottomBarItem(item, isSelected(item), christmasGlass = true) { onNavigate(item) }
+                    }
+                    Spacer(modifier = Modifier.size(60.dp))
+                    destinations.drop(2).forEach { item ->
+                        BottomBarItem(item, isSelected(item), christmasGlass = true) { onNavigate(item) }
+                    }
                 }
             }
 
-            // Centered elevated Mint '+' Circle Button (Screenshot 2)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = (-10).dp)
+                    .offset(y = (-12).dp)
                     .size(56.dp)
-                    .shadow(10.dp, CircleShape)
+                    .shadow(12.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(LunaMint)
+                    .background(Brush.linearGradient(listOf(LunaMint, CyberCyan)))
                     .clickable(onClick = onCenterCreateClick)
                     .testTag("bottom_bar_create_plus"),
                 contentAlignment = Alignment.Center,
@@ -1120,6 +1164,57 @@ private fun LunaBottomBar(
                 )
             }
         }
+    } else {
+        Surface(
+            color = ObsidianSurface,
+            tonalElevation = 8.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceAround,
+                ) {
+                    destinations.take(2).forEach { item ->
+                        BottomBarItem(item, isSelected(item), christmasGlass = false) { onNavigate(item) }
+                    }
+                    Spacer(modifier = Modifier.size(60.dp))
+                    destinations.drop(2).forEach { item ->
+                        BottomBarItem(item, isSelected(item), christmasGlass = false) { onNavigate(item) }
+                    }
+                }
+
+                // Centered elevated Mint '+' Circle Button (Screenshot 2)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .offset(y = (-10).dp)
+                        .size(56.dp)
+                        .shadow(10.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(LunaMint)
+                        .clickable(onClick = onCenterCreateClick)
+                        .testTag("bottom_bar_create_plus"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = "Create New LUNA Project",
+                        tint = ObsidianBackground,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1127,9 +1222,14 @@ private fun LunaBottomBar(
 private fun BottomBarItem(
     item: LunaDestination<*>,
     selected: Boolean,
+    christmasGlass: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val tint = if (selected) LunaMint else Color(0xFFA7ACC4)
+    val tint = when {
+        selected -> LunaMint
+        christmasGlass -> Color.White.copy(alpha = 0.85f)
+        else -> Color(0xFFA7ACC4)
+    }
     Column(
         modifier = Modifier
             .clip(CircleShape)

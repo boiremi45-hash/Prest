@@ -103,6 +103,7 @@ data class ReverseProgressState(
     val clipName: String,
     val percent: Int,
     val statusLabel: String,
+    val isBoomerang: Boolean = false,
 )
 
 @UnstableApi
@@ -1307,8 +1308,20 @@ class StudioViewModel(
             _statusMessage.value = "V${target.trackIndex + 1} is locked."
             return
         }
+        if (target.smoothReverseRole != SmoothReverseRole.NONE) {
+            _statusMessage.value = "Tap Un-boomerang first before using Reverse."
+            return
+        }
         if (target.isReversed) {
-            mutateClip(target.id) { it.copy(isReversed = false, cutFlashPunchOnStart = false) }
+            mutateClip(target.id) {
+                it.copy(
+                    isReversed = false,
+                    cutFlashPunchOnStart = false,
+                    smoothReverseRole = SmoothReverseRole.NONE,
+                    smoothReverseGroupId = null,
+                    smoothReverseConfig = null,
+                )
+            }
             _statusMessage.value = "Restored original forward playback"
             refreshClipThumbnailsAsync(context, target.copy(isReversed = false, cutFlashPunchOnStart = false))
             saveProjectImmediately()
@@ -1331,7 +1344,10 @@ class StudioViewModel(
         val snap = _snapshot.value
         val allClips = snap.clips.sortedBy { it.timelineStartMs }
         val targets = allClips.filter {
-            it.id in clipIds && !it.sourceUriString.isNullOrBlank() && !snap.isVideoTrackLocked(it.trackIndex)
+            it.id in clipIds &&
+                !it.sourceUriString.isNullOrBlank() &&
+                !snap.isVideoTrackLocked(it.trackIndex) &&
+                it.smoothReverseRole == SmoothReverseRole.NONE
         }
         if (targets.isEmpty()) {
             _statusMessage.value = "Import a video clip before reversing."
@@ -1343,13 +1359,13 @@ class StudioViewModel(
             targets.forEachIndexed { idx, clip ->
                 val srcUri = clip.sourceUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 if (srcUri != null) {
-                    val expectedRangeTag = "_${clip.trimStartMs}_${clip.trimEndMs}_${if (reverseAudio) "ra" else "fa"}"
+                    val expectedRangeTag = "rev_${clip.id.take(12)}_${clip.trimStartMs}_${clip.trimEndMs}_${if (reverseAudio) "ra" else "fa"}"
                     val reusableExisting = clip.reversedUriString?.takeIf { revStr ->
                         val revFile = java.io.File(Uri.parse(revStr).path ?: "")
                         clip.reverseAudio == reverseAudio &&
                             revFile.exists() &&
                             revFile.length() > 4096L &&
-                            revFile.name.contains(expectedRangeTag)
+                            revFile.name.startsWith(expectedRangeTag)
                     }
                     if (reusableExisting != null) {
                         val updated = clip.copy(
@@ -1357,6 +1373,9 @@ class StudioViewModel(
                             reverseAudio = reverseAudio,
                             isMuted = if (!reverseAudio) true else clip.isMuted,
                             cutFlashPunchOnStart = false,
+                            smoothReverseRole = SmoothReverseRole.NONE,
+                            smoothReverseGroupId = null,
+                            smoothReverseConfig = null,
                         )
                         updatedClipsMap[clip.id] = updated
                     } else {
@@ -1364,8 +1383,9 @@ class StudioViewModel(
                             currentClipIndex = idx + 1,
                             totalClips = total,
                             clipName = clip.displayName,
-                            percent = 0,
+                            percent = 2,
                             statusLabel = "Reversing...",
+                            isBoomerang = false,
                         )
                         val res = VideoReverseProcessor.generateReversedClipMp4(
                             context = context,
@@ -1377,6 +1397,7 @@ class StudioViewModel(
                             targetWidth = clip.width,
                             targetHeight = clip.height,
                             minFrameGapUs = 16_667L,
+                            isBoomerang = false,
                             onProgress = { pct, label ->
                                 _reverseProgress.value = ReverseProgressState(
                                     currentClipIndex = idx + 1,
@@ -1384,6 +1405,7 @@ class StudioViewModel(
                                     clipName = clip.displayName,
                                     percent = pct,
                                     statusLabel = label,
+                                    isBoomerang = false,
                                 )
                             },
                         )
@@ -1394,6 +1416,9 @@ class StudioViewModel(
                                 reverseAudio = reverseAudio,
                                 isMuted = if (!reverseAudio) true else clip.isMuted,
                                 cutFlashPunchOnStart = false,
+                                smoothReverseRole = SmoothReverseRole.NONE,
+                                smoothReverseGroupId = null,
+                                smoothReverseConfig = null,
                             )
                             updatedClipsMap[clip.id] = updated
                         }.onFailure { err ->
@@ -1422,6 +1447,46 @@ class StudioViewModel(
         }
     }
 
+    fun unboomerangSelectedClip(context: Context, groupIdOverride: String? = null) {
+        val target = activeClipAtPlayhead()
+        val groupId = groupIdOverride ?: target.smoothReverseGroupId ?: return
+        val groupClips = _snapshot.value.clips
+            .filter { it.smoothReverseGroupId == groupId }
+            .sortedBy { it.timelineStartMs }
+        if (groupClips.isEmpty()) return
+        val firstOrig = groupClips.firstOrNull { it.smoothReverseRole == SmoothReverseRole.ORIGINAL } ?: groupClips.first()
+        val groupStart = groupClips.first().timelineStartMs
+        val oldGroupEnd = groupClips.maxOf { it.timelineStartMs + it.timelineDurationMs() }
+        val restored = unboomerangRestoreClip(firstOrig, groupStart)
+        val newGroupEnd = groupStart + restored.timelineDurationMs()
+        val tailDelta = newGroupEnd - oldGroupEnd
+
+        mutate(pushHistory = true) { s ->
+            val sorted = s.clips.sortedBy { it.timelineStartMs }
+            val result = mutableListOf<VideoClipSegment>()
+            var inserted = false
+            sorted.forEach { c ->
+                if (c.smoothReverseGroupId == groupId) {
+                    if (!inserted) {
+                        result.add(restored)
+                        inserted = true
+                    }
+                } else if (c.trackIndex == firstOrig.trackIndex && c.timelineStartMs >= oldGroupEnd - 25L) {
+                    result.add(c.copy(timelineStartMs = maxOf(newGroupEnd, c.timelineStartMs + tailDelta)))
+                } else {
+                    result.add(c)
+                }
+            }
+            s.copy(clips = result)
+        }
+        groupClips.forEach { ProxyEffectPreviewCache.invalidateClip(it.id) }
+        refreshClipThumbnailsAsync(context, restored)
+        _selectedClipId.value = restored.id
+        _playheadMs.value = restored.timelineStartMs
+        saveProjectImmediately()
+        _statusMessage.value = "Restored original clip"
+    }
+
     fun applyBoomerangToSelectedClip(
         context: Context,
         loopCount: Int = 1,
@@ -1431,20 +1496,27 @@ class StudioViewModel(
             _statusMessage.value = "V${target.trackIndex + 1} is locked."
             return
         }
+        if (target.smoothReverseRole != SmoothReverseRole.NONE && target.smoothReverseGroupId != null) {
+            unboomerangSelectedClip(context, target.smoothReverseGroupId)
+            return
+        }
         val srcUri = target.sourceUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (srcUri == null) {
             _statusMessage.value = "Import a video clip before using Boomerang."
             return
         }
+        val cleanTarget = if (target.isReversed) {
+            target.copy(isReversed = false, cutFlashPunchOnStart = false)
+        } else target
         val safeLoops = loopCount.coerceIn(1, 5)
         val groupId = UUID.randomUUID().toString()
         val config = SmoothReverseConfig(
             zoomPercent = 100f,
             startSpeed = 1.0f,
             endSpeed = 1.0f,
-            segmentDurationMs = target.baseDurationMs(),
-            originalTrimStartMs = target.trimStartMs,
-            originalTrimEndMs = target.trimEndMs,
+            segmentDurationMs = cleanTarget.baseDurationMs(),
+            originalTrimStartMs = cleanTarget.trimStartMs,
+            originalTrimEndMs = cleanTarget.trimEndMs,
             loopCount = safeLoops,
         )
 
@@ -1452,27 +1524,30 @@ class StudioViewModel(
             _reverseProgress.value = ReverseProgressState(
                 currentClipIndex = 1,
                 totalClips = 1,
-                clipName = "${target.displayName} • Boomerang",
-                percent = 0,
-                statusLabel = "Building Forward → Reverse → Forward...",
+                clipName = cleanTarget.displayName,
+                percent = 2,
+                statusLabel = "Preparing Boomerang...",
+                isBoomerang = true,
             )
             val revRes = VideoReverseProcessor.generateReversedClipMp4(
                 context = context,
                 sourceUri = srcUri,
-                clipId = "${target.id}_boom",
-                trimStartMs = target.trimStartMs,
-                trimEndMs = target.trimEndMs,
-                reverseAudio = target.reverseAudio,
-                targetWidth = target.width,
-                targetHeight = target.height,
+                clipId = "${cleanTarget.id}_boom",
+                trimStartMs = cleanTarget.trimStartMs,
+                trimEndMs = cleanTarget.trimEndMs,
+                reverseAudio = cleanTarget.reverseAudio,
+                targetWidth = cleanTarget.width,
+                targetHeight = cleanTarget.height,
                 minFrameGapUs = 16_667L,
+                isBoomerang = true,
                 onProgress = { pct, label ->
                     _reverseProgress.value = ReverseProgressState(
                         currentClipIndex = 1,
                         totalClips = 1,
-                        clipName = "${target.displayName} • Boomerang",
+                        clipName = cleanTarget.displayName,
                         percent = pct,
                         statusLabel = label,
+                        isBoomerang = true,
                     )
                 },
             )
@@ -1480,26 +1555,26 @@ class StudioViewModel(
 
             revRes.onSuccess { out ->
                 val boomerangClips = buildBoomerangSequence(
-                    sourceClip = target,
+                    sourceClip = cleanTarget,
                     reversedUriString = out.reversedUri.toString(),
                     groupId = groupId,
                     loopCount = safeLoops,
                     config = config,
                 )
                 val totalBoomDur = boomerangClips.sumOf { it.timelineDurationMs() }
-                val targetOrigDur = target.timelineDurationMs()
+                val targetOrigDur = cleanTarget.timelineDurationMs()
 
                 mutate(pushHistory = true) { s ->
                     val sorted = s.clips.sortedBy { it.timelineStartMs }
                     val newClips = mutableListOf<VideoClipSegment>()
                     var prevEndOnTrack = 0L
                     var inserted = false
-                    val targetTrack = target.trackIndex
+                    val targetTrack = cleanTarget.trackIndex
                     sorted.forEach { c ->
                         if (c.trackIndex != targetTrack) {
                             newClips.add(c)
-                        } else if (c.id == target.id) {
-                            var cursor = maxOf(prevEndOnTrack, target.timelineStartMs)
+                        } else if (c.id == cleanTarget.id) {
+                            var cursor = maxOf(prevEndOnTrack, cleanTarget.timelineStartMs)
                             boomerangClips.forEach { seg ->
                                 val positioned = seg.copy(timelineStartMs = cursor)
                                 newClips.add(positioned)
@@ -1523,7 +1598,7 @@ class StudioViewModel(
                     refreshClipThumbnailsAsync(context, seg)
                 }
                 _selectedClipId.value = boomerangClips.first().id
-                _playheadMs.value = target.timelineStartMs
+                _playheadMs.value = cleanTarget.timelineStartMs
                 saveProjectImmediately()
                 _statusMessage.value = "Boomerang applied (Forward → Reverse → Forward • ${safeLoops}x)"
             }.onFailure { err ->
@@ -1793,14 +1868,15 @@ class StudioViewModel(
             pivotY = transform.pivotY.coerceIn(0f, 1f),
         )
         val local = localPlayheadMs(target.id)
+        val snapMs = KeyframeEvaluator.snapThresholdMs(target.timelineDurationMs())
         mutate(pushHistory = pushHistory) { s ->
             s.copy(
                 clips = s.clips.map { clip ->
                     if (clip.id != target.id) clip
                     else if (_keyframeModeEnabled.value) {
                         val nearKf = clip.keyframes.firstOrNull {
-                            it.id == _selectedKeyframeId.value && abs(it.timeMs - local) < 180L
-                        } ?: clip.keyframes.firstOrNull { abs(it.timeMs - local) < 140L }
+                            it.id == _selectedKeyframeId.value && abs(it.timeMs - local) <= snapMs
+                        } ?: clip.keyframes.firstOrNull { abs(it.timeMs - local) < snapMs }
                         when {
                             nearKf != null -> clip.copy(
                                 transform = clip.transform.copy(
@@ -2123,9 +2199,10 @@ class StudioViewModel(
             return
         }
         val localMs = (t - span.startMs).coerceIn(0L, span.endMs - span.startMs)
+        val snapMs = KeyframeEvaluator.snapThresholdMs(span.endMs - span.startMs)
         mutateClip(clip.id) { c ->
             val node = evaluatedTransformNode(c, localMs)
-            val existing = c.keyframes.firstOrNull { abs(it.timeMs - localMs) < 140L }
+            val existing = c.keyframes.firstOrNull { abs(it.timeMs - localMs) < snapMs }
             val next = if (existing != null) {
                 _selectedKeyframeId.value = existing.id
                 c.keyframes.map {
@@ -2140,13 +2217,31 @@ class StudioViewModel(
         }
     }
 
+    fun addTransformKeyframeAtEdge(atEnd: Boolean) {
+        val textId = _selectedTextId.value
+        if (textId != null) {
+            val tx = _snapshot.value.textTracks.firstOrNull { it.id == textId } ?: return
+            _playheadMs.value = if (atEnd) tx.endMs else tx.startMs
+            _keyframeModeEnabled.value = true
+            addTransformKeyframeAtPlayhead()
+            return
+        }
+        val clip = activeClipAtPlayhead()
+        val span = computeTrackSpans(_snapshot.value.clips, clip.trackIndex)
+            .firstOrNull { it.clip.id == clip.id } ?: return
+        _playheadMs.value = if (atEnd) span.endMs else span.startMs
+        _keyframeModeEnabled.value = true
+        addTransformKeyframeAtPlayhead()
+    }
+
     fun deleteCurrentOrSelectedTransformKeyframe() {
         val textId = _selectedTextId.value
         if (textId != null) {
             val tx = _snapshot.value.textTracks.firstOrNull { it.id == textId } ?: return
             val local = (_playheadMs.value - tx.startMs).coerceIn(0L, (tx.endMs - tx.startMs).coerceAtLeast(1L))
+            val snapMs = KeyframeEvaluator.snapThresholdMs(tx.endMs - tx.startMs)
             val targetKf = tx.keyframes.firstOrNull { it.id == _selectedKeyframeId.value }
-                ?: tx.keyframes.firstOrNull { abs(it.timeMs - local) < 140L }
+                ?: tx.keyframes.firstOrNull { abs(it.timeMs - local) < snapMs }
                 ?: return
             mutate { s ->
                 s.copy(
@@ -2161,8 +2256,9 @@ class StudioViewModel(
 
         val clip = activeClipAtPlayhead()
         val local = localPlayheadMs(clip.id)
+        val snapMs = KeyframeEvaluator.snapThresholdMs(clip.timelineDurationMs())
         val targetKf = clip.keyframes.firstOrNull { it.id == _selectedKeyframeId.value }
-            ?: clip.keyframes.firstOrNull { abs(it.timeMs - local) < 140L }
+            ?: clip.keyframes.firstOrNull { abs(it.timeMs - local) < snapMs }
             ?: return
         mutateClip(clip.id) { c ->
             c.copy(keyframes = c.keyframes.filterNot { it.id == targetKf.id })
@@ -2194,7 +2290,8 @@ class StudioViewModel(
                 return
             }
             val local = (t - tx.startMs).coerceIn(0L, (tx.endMs - tx.startMs).coerceAtLeast(1L))
-            val existing = tx.keyframes.firstOrNull { abs(it.timeMs - local) < 140L }
+            val snapMs = KeyframeEvaluator.snapThresholdMs(tx.endMs - tx.startMs)
+            val existing = tx.keyframes.firstOrNull { abs(it.timeMs - local) < snapMs }
             if (existing != null) {
                 mutate { s ->
                     s.copy(textTracks = s.textTracks.map {
@@ -2216,7 +2313,8 @@ class StudioViewModel(
             return
         }
         val localMs = (t - span.startMs).coerceIn(0L, span.endMs - span.startMs)
-        val existing = clip.keyframes.firstOrNull { abs(it.timeMs - localMs) < 140L }
+        val snapMs = KeyframeEvaluator.snapThresholdMs(span.endMs - span.startMs)
+        val existing = clip.keyframes.firstOrNull { abs(it.timeMs - localMs) < snapMs }
         if (existing != null) {
             mutateClip(clip.id) { c -> c.copy(keyframes = c.keyframes.filterNot { it.id == existing.id }) }
             if (_selectedKeyframeId.value == existing.id) _selectedKeyframeId.value = null
@@ -4285,6 +4383,22 @@ class StudioViewModel(
             }
             return result
         }
+
+        fun unboomerangRestoreClip(
+            firstOrig: VideoClipSegment,
+            timelineStartMs: Long,
+        ): VideoClipSegment = firstOrig.copy(
+            displayName = firstOrig.displayName.removeSuffix(" (Fwd)").removeSuffix(" (Rev)"),
+            timelineStartMs = timelineStartMs,
+            trimStartMs = firstOrig.smoothReverseConfig?.originalTrimStartMs ?: firstOrig.trimStartMs,
+            trimEndMs = firstOrig.smoothReverseConfig?.originalTrimEndMs ?: firstOrig.trimEndMs,
+            isReversed = false,
+            reversedUriString = null,
+            cutFlashPunchOnStart = false,
+            smoothReverseRole = SmoothReverseRole.NONE,
+            smoothReverseGroupId = null,
+            smoothReverseConfig = null,
+        )
 
         fun buildSmoothReversePair(
             sourceClip: VideoClipSegment,
