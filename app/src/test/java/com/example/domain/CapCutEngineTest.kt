@@ -325,7 +325,7 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun persistedProjectState_andShortReverseCutRule() {
+    fun persistedProjectState_roundTripPreservesReversedClipAndTextTracks() {
         val state = com.example.data.model.PersistedProjectState(
             projectId = "proj-1",
             title = "My Edit",
@@ -352,13 +352,8 @@ class CapCutEngineTest {
         assertEquals(4_250L, decoded.playheadMs)
         assertEquals(18f, decoded.snapshot.clips.first().adjust.saturation, 0.01f)
         assertEquals("Hello", decoded.snapshot.textTracks.first().text)
-
-        val shortClip = VideoClipSegment(id = "s", trimStartMs = 0L, trimEndMs = 750L, sourceDurationMs = 750L)
-        val longClip = VideoClipSegment(id = "l", trimStartMs = 0L, trimEndMs = 2_500L, sourceDurationMs = 2_500L)
-        // True Reverse never injects hidden flash/punch cut effects on single or batch clips
-        assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(shortClip, isBatchReverseAll = false))
-        assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(shortClip, isBatchReverseAll = true))
-        assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(longClip, isBatchReverseAll = true))
+        assertTrue(decoded.snapshot.clips.first().isReversed)
+        assertTrue(!decoded.snapshot.clips.first().cutFlashPunchOnStart)
     }
 
     @Test
@@ -423,7 +418,7 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun smoothReverseSpeedCurve_bezierRampMirrorsWithZeroDiscontinuityAtJoin() {
+    fun bezierSpeedCurve_rampMirrorsWithZeroDiscontinuityAtJoin() {
         val clip1Speed = SpeedSettings(
             mode = SpeedMode.CURVE,
             smoothSlowMo = true,
@@ -458,83 +453,28 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun reverseAndBoomerang_preserveFullClipDurationWithoutAutoTrim() {
-        val longClip = VideoClipSegment(
-            id = "long",
-            timelineStartMs = 0L,
-            trimStartMs = 250L,
-            trimEndMs = 10_000L,
-            sourceDurationMs = 10_000L,
-        )
-        val fullWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(longClip)
-        assertEquals(250L, fullWindow.first)
-        assertEquals(10_000L, fullWindow.second)
-        assertTrue(!com.example.ui.studio.StudioViewModel.shouldApplyShortReverseCutEffect(longClip, isBatchReverseAll = false))
-
-        val beatAnchoredClip = longClip.copy(beatMarkersMs = listOf(4_500L))
-        val beatWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(beatAnchoredClip)
-        assertEquals(250L, beatWindow.first)
-        assertEquals(10_000L, beatWindow.second)
-
-        val shortClip = VideoClipSegment(
-            id = "short",
-            timelineStartMs = 0L,
-            trimStartMs = 120L,
-            trimEndMs = 470L,
-            sourceDurationMs = 1_000L,
-        )
-        val shortWindow = com.example.ui.studio.StudioViewModel.selectBestSmoothReverseWindow(shortClip)
-        assertEquals(120L, shortWindow.first)
-        assertEquals(470L, shortWindow.second)
-    }
-
-    @Test
-    fun boomerangSequence_buildsFullDurationForwardReverseForwardWithoutHiddenSpeedCurves() {
-        val sourceClip = VideoClipSegment(
-            id = "c1",
+    fun reverseClip_preservesFullDurationAndSingleClipWithoutDuplicates() {
+        val clip = VideoClipSegment(
+            id = "rev-standalone",
             sourceUriString = "file:///tmp/sample.mp4",
             displayName = "Clip 1",
             timelineStartMs = 2_000L,
-            trimStartMs = 0L,
-            trimEndMs = 8_000L,
-            sourceDurationMs = 8_000L,
+            trimStartMs = 250L,
+            trimEndMs = 2_250L,
+            sourceDurationMs = 5_000L,
+            transform = TransformSettings(zoomPercent = 180f, posX = -0.35f, rotateDeg = 15f),
+            keyframes = listOf(KeyframeNode(id = "k1", timeMs = 0L, zoomPercent = 180f)),
         )
-        val loop1 = com.example.ui.studio.StudioViewModel.buildBoomerangSequence(
-            sourceClip = sourceClip,
-            reversedUriString = "file:///tmp/sample_rev.mp4",
-            groupId = "grp-1",
-            loopCount = 1,
+        val reversed = com.example.ui.studio.StudioViewModel.resetClipTransformAndKeyframes(clip).copy(
+            isReversed = true,
+            reversedUriString = "file:///tmp/rev_sample.mp4",
+            cutFlashPunchOnStart = false,
         )
-
-        // 1 loop => Forward -> Reverse -> Forward (3 full-duration segments, 24s total)
-        assertEquals(3, loop1.size)
-        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, loop1[0].smoothReverseRole)
-        assertEquals(com.example.data.model.SmoothReverseRole.REVERSED, loop1[1].smoothReverseRole)
-        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, loop1[2].smoothReverseRole)
-        assertTrue(!loop1[0].isReversed)
-        assertTrue(loop1[1].isReversed)
-        assertTrue(!loop1[2].isReversed)
-
-        // Preserves full duration and 1.0x speed (zero auto-trim, zero hidden 10x/0.1x speed curve or forced zoom)
-        loop1.forEachIndexed { idx, seg ->
-            assertEquals("grp-1", seg.smoothReverseGroupId)
-            assertEquals(0L, seg.trimStartMs)
-            assertEquals(8_000L, seg.trimEndMs)
-            assertEquals(8_000L, seg.timelineDurationMs())
-            assertEquals(1.0f, seg.speed.speedAtProgress(0f), 0.001f)
-            assertEquals(1.0f, seg.speed.speedAtProgress(1f), 0.001f)
-            assertTrue(seg.keyframes.isEmpty())
-            assertTrue(!seg.cutFlashPunchOnStart)
-            assertEquals(2_000L + idx * 8_000L, seg.timelineStartMs)
-        }
-
-        val loop2 = com.example.ui.studio.StudioViewModel.buildBoomerangSequence(
-            sourceClip = sourceClip,
-            reversedUriString = "file:///tmp/sample_rev.mp4",
-            groupId = "grp-2",
-            loopCount = 2,
-        )
-        assertEquals(5, loop2.size) // F -> R -> F -> R -> F
+        assertEquals(250L, reversed.trimStartMs)
+        assertEquals(2_250L, reversed.trimEndMs)
+        assertEquals(2_000L, reversed.timelineDurationMs())
+        assertEquals(TransformSettings(), reversed.transform)
+        assertTrue(reversed.keyframes.isEmpty())
     }
 
     @Test
@@ -1187,42 +1127,6 @@ class CapCutEngineTest {
     }
 
     @Test
-    fun unboomerangRestoreClip_separatesReverseAndRestoresSingleOriginalClipCleanly() {
-        val originalClip = VideoClipSegment(
-            id = "clip-orig",
-            sourceUriString = "file:///tmp/ronaldo.mp4",
-            displayName = "Ronaldo.mp4",
-            timelineStartMs = 1_000L,
-            trimStartMs = 400L,
-            trimEndMs = 2_400L,
-            sourceDurationMs = 5_000L,
-        )
-        val boomSeq = com.example.ui.studio.StudioViewModel.buildBoomerangSequence(
-            sourceClip = originalClip,
-            reversedUriString = "file:///tmp/boom_ronaldo.mp4",
-            groupId = "boom-grp",
-            loopCount = 1,
-        )
-        assertEquals(3, boomSeq.size)
-        assertEquals(com.example.data.model.SmoothReverseRole.ORIGINAL, boomSeq[0].smoothReverseRole)
-        assertEquals(com.example.data.model.SmoothReverseRole.REVERSED, boomSeq[1].smoothReverseRole)
-
-        val restored = com.example.ui.studio.StudioViewModel.unboomerangRestoreClip(
-            firstOrig = boomSeq[0],
-            timelineStartMs = 1_000L,
-        )
-        assertEquals("Ronaldo.mp4", restored.displayName)
-        assertEquals(com.example.data.model.SmoothReverseRole.NONE, restored.smoothReverseRole)
-        assertEquals(null, restored.smoothReverseGroupId)
-        assertEquals(null, restored.smoothReverseConfig)
-        assertEquals(null, restored.reversedUriString)
-        assertTrue(!restored.isReversed)
-        assertEquals(400L, restored.trimStartMs)
-        assertEquals(2_400L, restored.trimEndMs)
-        assertEquals(2_000L, restored.timelineDurationMs())
-    }
-
-    @Test
     fun short03sSplitClip_supportsStartEndTransformKeyframesAndCubicInGraph() {
         // 0.3s = 300ms split clip: threshold must remain small enough so Start (0ms) and End (300ms) never collide
         val snap300 = com.example.data.model.KeyframeEvaluator.snapThresholdMs(300L)
@@ -1261,5 +1165,91 @@ class CapCutEngineTest {
         )
         assertEquals(0.10f, midEval.posY, 0.002f)
         assertEquals(110f, midEval.zoomPercent, 0.05f)
+    }
+
+    @Test
+    fun resetClipTransformAndKeyframes_clearsZoomPositionRotationAndDeletesAllKeyframes() {
+        val transformed = VideoClipSegment(
+            id = "tr-1",
+            trimStartMs = 0L,
+            trimEndMs = 2_000L,
+            sourceDurationMs = 2_000L,
+            transform = TransformSettings(
+                posX = -0.35f,
+                posY = 0.25f,
+                zoomPercent = 200f,
+                rotateDeg = 30f,
+                pivotX = 0.25f,
+                pivotY = -0.25f,
+                mirrorHorizontal = true,
+            ),
+            keyframes = listOf(
+                KeyframeNode(id = "k1", timeMs = 0L, posX = -0.5f, zoomPercent = 180f),
+                KeyframeNode(id = "k2", timeMs = 2_000L, posX = 0.5f, zoomPercent = 220f),
+            ),
+        )
+        val clean = com.example.ui.studio.StudioViewModel.resetClipTransformAndKeyframes(transformed)
+        assertEquals(TransformSettings(), clean.transform)
+        assertEquals(100f, clean.transform.zoomPercent, 0.001f)
+        assertEquals(0f, clean.transform.posX, 0.001f)
+        assertEquals(0f, clean.transform.posY, 0.001f)
+        assertEquals(0f, clean.transform.rotateDeg, 0.001f)
+        assertTrue(clean.keyframes.isEmpty())
+    }
+
+    @Test
+    fun openingSplashCenterCropFillScale_coversFullPortraitAndTabletWithoutBlackBars() {
+        // 1:1 splash video (720x720) on tall 9:20 phone (1080x2400) -> sy=1.0, sx=2.222 (crops sides, 0 black bars)
+        val (sxPortrait, syPortrait) = com.example.ui.home.computeCenterCropFillScale(1080f, 2400f, 720f, 720f)
+        assertEquals(1.0f, syPortrait, 0.001f)
+        assertEquals(2400f / 1080f, sxPortrait, 0.001f)
+        assertTrue(sxPortrait >= 1.0f && syPortrait >= 1.0f)
+
+        // 1:1 splash video on wide tablet (2200x1600) -> sx=1.0, sy=1.375 (crops top/bottom, 0 black bars)
+        val (sxWide, syWide) = com.example.ui.home.computeCenterCropFillScale(2200f, 1600f, 720f, 720f)
+        assertEquals(1.0f, sxWide, 0.001f)
+        assertEquals(2200f / 1600f, syWide, 0.001f)
+        assertTrue(sxWide >= 1.0f && syWide >= 1.0f)
+    }
+
+    @Test
+    fun previewExportParity_pivotOffsetToNdcAndMaxDuration3sClampWorkAccurately() {
+        // Default center pivot (0, 0) maps cleanly to GL NDC (0, 0); edges ±0.5 map to ±1.0
+        val centerNdc = com.example.domain.video.VideoEffectsEngine.pivotOffsetToNdc(0f, 0f)
+        assertEquals(0f, centerNdc.first, 0.0001f)
+        assertEquals(0f, centerNdc.second, 0.0001f)
+        val cornerNdc = com.example.domain.video.VideoEffectsEngine.pivotOffsetToNdc(-0.5f, 0.5f)
+        assertEquals(-1f, cornerNdc.first, 0.0001f)
+        assertEquals(1f, cornerNdc.second, 0.0001f)
+
+        // 3s preview test clamp caps reversed/multi-clip spans strictly to <= 3,000ms
+        val revClip = VideoClipSegment(
+            id = "rev-1",
+            sourceUriString = "file:///tmp/orig.mp4",
+            reversedUriString = "file:///tmp/rev.mp4",
+            isReversed = true,
+            timelineStartMs = 0L,
+            trimStartMs = 0L,
+            trimEndMs = 2_000L,
+            sourceDurationMs = 2_000L,
+        )
+        val nextClip = VideoClipSegment(
+            id = "fwd-2",
+            sourceUriString = "file:///tmp/orig2.mp4",
+            timelineStartMs = 2_000L,
+            trimStartMs = 500L,
+            trimEndMs = 5_500L,
+            sourceDurationMs = 6_000L,
+        )
+        val spans = com.example.domain.video.VideoEffectsEngine.computeClipSpans(listOf(revClip, nextClip))
+        val clamped = com.example.domain.video.VideoExportManager.clampSpansToMaxDuration(spans, 3_000L)
+        assertEquals(2, clamped.size)
+        assertEquals(2_000L, clamped[0].endMs)
+        assertTrue(!clamped[0].wasClamped)
+        assertEquals(2_000L, clamped[1].startMs)
+        assertEquals(3_000L, clamped[1].endMs)
+        assertEquals(500L, clamped[1].trimStartMs)
+        assertEquals(1_500L, clamped[1].trimEndMs)
+        assertTrue(clamped[1].wasClamped)
     }
 }

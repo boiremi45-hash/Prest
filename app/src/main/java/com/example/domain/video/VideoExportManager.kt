@@ -188,6 +188,7 @@ class VideoExportManager(private val context: Context) {
                         canvasFitMode = canvasFitMode,
                         targetHeight = mtHeight,
                         targetFps = config.frameRate,
+                        maxDurationMs = config.maxDurationMs,
                         isCancelled = { exportCancelled },
                         onProgress = { mtPct ->
                             val mapped = basePct + ((mtPct / 100f) * (65 - basePct)).toInt()
@@ -275,27 +276,28 @@ class VideoExportManager(private val context: Context) {
             val singleTrackIdx = audioSourceClips.firstOrNull()?.trackIndex ?: 0
             audioSourceClips.filter { it.trackIndex == singleTrackIdx }.sortedBy { it.timelineStartMs }
         }
-        val spans = VideoEffectsEngine.computeClipSpans(videoClipsForSeq)
-        val totalVideoDurationMs = spans.maxOfOrNull { it.endMs }?.coerceAtLeast(400L) ?: 1_000L
+        val rawSpans = VideoEffectsEngine.computeClipSpans(videoClipsForSeq)
+        val clampedSpans = clampSpansToMaxDuration(rawSpans, config.maxDurationMs)
+        val totalVideoDurationMs = clampedSpans.maxOfOrNull { it.endMs }?.coerceAtLeast(300L) ?: 1_000L
 
         // Keep video sequence purely C.TRACK_TYPE_VIDEO so video-only/reversed/muted clips never cause
         // audio track mismatches inside the video sequence; mix validated audio tracks cleanly below.
         val seqBuilder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
         var cursorMs = 0L
-        spans.forEach { span ->
-            val clip = span.clip
-            if (span.startMs > cursorMs + 40L) {
-                seqBuilder.addGap((span.startMs - cursorMs) * 1_000L)
-                cursorMs = span.startMs
+        clampedSpans.forEach { clamped ->
+            val clip = clamped.span.clip
+            if (clamped.startMs > cursorMs + 40L) {
+                seqBuilder.addGap((clamped.startMs - cursorMs) * 1_000L)
+                cursorMs = clamped.startMs
             }
             val clipUri = clip.effectiveUriString()?.let { runCatching { Uri.parse(it) }.getOrNull() }
                 ?: sourceVideoUri
             val mediaBuilder = MediaItem.Builder().setUri(clipUri)
 
-            val trimStart = clip.effectiveTrimStartMs()
-            val trimEnd = clip.effectiveTrimEndMs()
-            val effSrcDur = clip.effectiveSourceDurationMs()
-            if (trimStart > 30L || trimEnd < effSrcDur - 30L) {
+            val trimStart = clamped.trimStartMs
+            val trimEnd = clamped.trimEndMs
+            val effSrcDur = clamped.fullSourceDurationMs
+            if (trimStart > 30L || trimEnd < effSrcDur - 30L || clamped.wasClamped) {
                 mediaBuilder.setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(trimStart)
@@ -309,7 +311,7 @@ class VideoExportManager(private val context: Context) {
             val effects = VideoEffectsEngine.buildExportEffectsForClip(
                 context = context,
                 clip = clip,
-                clipStartInTimelineMs = span.startMs,
+                clipStartInTimelineMs = clamped.startMs,
                 allClips = if (compositedVideoClip != null) snapshot.clips else videoClipsForSeq,
                 transitions = transitions,
                 effectLayers = effectLayers,
@@ -329,7 +331,7 @@ class VideoExportManager(private val context: Context) {
                 .setEffects(androidx.media3.transformer.Effects(emptyList(), effects.videoEffects))
 
             if (clip.isFrozen) {
-                itemBuilder.setDurationUs(clip.freezeDurationMs * 1_000L)
+                itemBuilder.setDurationUs(clamped.freezeDurationMs * 1_000L)
             }
 
             val baseDurUs = clip.baseDurationMs() * 1_000L
@@ -357,7 +359,7 @@ class VideoExportManager(private val context: Context) {
                 })
             }
             seqBuilder.addItem(itemBuilder.build())
-            cursorMs = maxOf(cursorMs, span.endMs)
+            cursorMs = maxOf(cursorMs, clamped.endMs)
         }
 
         val sequences = mutableListOf(seqBuilder.build())
@@ -681,6 +683,26 @@ class VideoExportManager(private val context: Context) {
             try {
                 val sizeBytes = tempFile.length()
                 val durationMs = exportResult.approximateDurationMs.coerceAtLeast(0L)
+                if (config.isPreviewTest) {
+                    val record = ExportRecord(
+                        presetId = preset.id.ifBlank { "luna_preview_test" },
+                        presetName = "${preset.name} • 3s Test",
+                        outputFileName = finalFileName,
+                        resolutionLabel = "${config.resolution.shortLabel} ${config.frameRate}fps",
+                        codecLabel = config.codec.label,
+                        bitrateMbps = config.bitrateMbps.toLong(),
+                        fileSizeBytes = sizeBytes,
+                        durationMs = durationMs,
+                        localUriString = Uri.fromFile(tempFile).toString(),
+                    )
+                    val warning = ExportEffectWarningTracker.drainWarnings()
+                    mainHandler.post {
+                        if (!warning.isNullOrBlank()) onWarning(warning)
+                        onSuccess(record, "Cache (3s Preview Test)")
+                    }
+                    return@Thread
+                }
+
                 val (localUri, locationLabel) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, finalFileName)
@@ -741,8 +763,96 @@ class VideoExportManager(private val context: Context) {
         }.start()
     }
 
+    data class ClampedExportSpan(
+        val span: com.example.data.model.ClipTimelineSpan,
+        val startMs: Long,
+        val endMs: Long,
+        val trimStartMs: Long,
+        val trimEndMs: Long,
+        val fullSourceDurationMs: Long,
+        val freezeDurationMs: Long,
+        val wasClamped: Boolean,
+    )
+
     companion object {
         private const val TAG = "VideoExportManager"
+
+        fun clampSpansToMaxDuration(
+            spans: List<com.example.data.model.ClipTimelineSpan>,
+            maxDurationMs: Long?,
+        ): List<ClampedExportSpan> {
+            val limit = maxDurationMs?.takeIf { it > 0L }
+            val result = mutableListOf<ClampedExportSpan>()
+            for (sp in spans) {
+                val clip = sp.clip
+                val fullSrcDur = clip.effectiveSourceDurationMs()
+                val effStart = clip.effectiveTrimStartMs()
+                val effEnd = clip.effectiveTrimEndMs()
+                if (limit == null) {
+                    result.add(
+                        ClampedExportSpan(
+                            span = sp,
+                            startMs = sp.startMs,
+                            endMs = sp.endMs,
+                            trimStartMs = effStart,
+                            trimEndMs = effEnd,
+                            fullSourceDurationMs = fullSrcDur,
+                            freezeDurationMs = clip.freezeDurationMs,
+                            wasClamped = false,
+                        )
+                    )
+                    continue
+                }
+                if (sp.startMs >= limit - 80L) break
+                val cappedEnd = sp.endMs.coerceAtMost(limit)
+                val clampedTimelineDur = (cappedEnd - sp.startMs).coerceAtLeast(100L)
+                val needsClamp = sp.endMs > limit
+                if (!needsClamp) {
+                    result.add(
+                        ClampedExportSpan(
+                            span = sp,
+                            startMs = sp.startMs,
+                            endMs = sp.endMs,
+                            trimStartMs = effStart,
+                            trimEndMs = effEnd,
+                            fullSourceDurationMs = fullSrcDur,
+                            freezeDurationMs = clip.freezeDurationMs,
+                            wasClamped = false,
+                        )
+                    )
+                } else if (clip.isFrozen) {
+                    result.add(
+                        ClampedExportSpan(
+                            span = sp,
+                            startMs = sp.startMs,
+                            endMs = sp.startMs + clampedTimelineDur,
+                            trimStartMs = effStart,
+                            trimEndMs = effEnd,
+                            fullSourceDurationMs = fullSrcDur,
+                            freezeDurationMs = clampedTimelineDur,
+                            wasClamped = true,
+                        )
+                    )
+                } else {
+                    val spd = clip.speed.effectiveSpeedMultiplier().coerceAtLeast(0.1f)
+                    val allowedSrcSpan = (clampedTimelineDur * spd).toLong().coerceAtLeast(150L)
+                    val clampedTrimEnd = (effStart + allowedSrcSpan).coerceAtMost(effEnd)
+                    result.add(
+                        ClampedExportSpan(
+                            span = sp,
+                            startMs = sp.startMs,
+                            endMs = sp.startMs + clampedTimelineDur,
+                            trimStartMs = effStart,
+                            trimEndMs = clampedTrimEnd,
+                            fullSourceDurationMs = fullSrcDur,
+                            freezeDurationMs = clip.freezeDurationMs,
+                            wasClamped = true,
+                        )
+                    )
+                }
+            }
+            return result
+        }
 
         fun clampAudioWindowToVideoDuration(
             startMs: Long,

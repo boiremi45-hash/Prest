@@ -103,6 +103,7 @@ import com.example.domain.chateditor.EditRecipe
 import com.example.domain.chateditor.LunaChatEditorCoordinator
 import com.example.domain.chateditor.LunaRecipeCompiler
 import com.example.domain.chateditor.RenderedChatVideoResult
+import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
@@ -111,6 +112,7 @@ import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
 import java.util.Locale
@@ -177,14 +179,11 @@ fun LunaChatEditorScreen(
             .background(ObsidianBackground),
     ) {
         // 1. TOP BAR: [LUNA AI - Editing Assistant] + [Export] [Clear]
-        Surface(
-            color = ObsidianSurface,
-            tonalElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(ObsidianSurfaceLow, ObsidianBackground)))
                     .padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -201,12 +200,10 @@ fun LunaChatEditorScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
-                    contentAlignment = Alignment.Center,
+                LunaGlowIconBadge(
+                    colors = listOf(LunaMint, CyberCyan),
+                    size = 38.dp,
+                    glowAlpha = 0.38f,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AutoAwesome,
@@ -247,7 +244,8 @@ fun LunaChatEditorScreen(
                 OutlinedButton(
                     onClick = { coordinator.export4KFromTopBar() },
                     enabled = !isGenerating && activeRecipe != null && attachedClips.isNotEmpty(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier
                         .height(34.dp)
                         .testTag("chat_editor_top_export"),
@@ -265,6 +263,7 @@ fun LunaChatEditorScreen(
 
                 TextButton(
                     onClick = { coordinator.clearChat() },
+                    shape = RoundedCornerShape(50),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
                         .height(34.dp)
@@ -277,6 +276,12 @@ fun LunaChatEditorScreen(
                     )
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.08f)),
+            )
         }
 
         // 2. No-Key Banner & 3 Basic Presets (shown when no Gemini key saved)
@@ -586,7 +591,16 @@ fun LunaChatEditorScreen(
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(
-                                if (inputText.isNotBlank() && !isPlanning) LunaMint else ObsidianSurfaceHigh
+                                if (inputText.isNotBlank() && !isPlanning) {
+                                    Brush.linearGradient(listOf(LunaMint, CyberCyan))
+                                } else {
+                                    Brush.linearGradient(listOf(ObsidianSurfaceHigh, ObsidianSurfaceHigh))
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (inputText.isNotBlank() && !isPlanning) Color.White.copy(alpha = 0.40f) else OutlineSubtle,
+                                CircleShape,
                             )
                             .testTag("chat_send_button"),
                     ) {
@@ -668,12 +682,20 @@ private fun ChatBubbleRow(
 ) {
     val isUser = message.role == ChatRole.USER
     val bubbleShape = if (isUser) {
-        RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp)
+        RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp)
     } else {
-        RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp)
+        RoundedCornerShape(4.dp, 20.dp, 20.dp, 20.dp)
     }
-    val bubbleBg = if (isUser) Color(0xFF0E3B39) else ObsidianSurfaceContainer
-    val borderColor = if (isUser) LunaMint.copy(alpha = 0.45f) else OutlineSubtle
+    val bubbleBrush = if (isUser) {
+        Brush.verticalGradient(listOf(Color(0xFF124642), Color(0xFF0B2F31)))
+    } else {
+        Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow))
+    }
+    val borderBrush = if (isUser) {
+        Brush.verticalGradient(listOf(LunaMint.copy(alpha = 0.55f), CyberCyan.copy(alpha = 0.20f)))
+    } else {
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.06f)))
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -683,9 +705,9 @@ private fun ChatBubbleRow(
             modifier = Modifier
                 .widthIn(max = 330.dp)
                 .clip(bubbleShape)
-                .background(bubbleBg)
-                .border(1.dp, borderColor, bubbleShape)
-                .padding(12.dp),
+                .background(bubbleBrush)
+                .border(1.dp, borderBrush, bubbleShape)
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
@@ -700,6 +722,7 @@ private fun ChatBubbleRow(
                 Button(
                     onClick = { onGenerateClick(recipe) },
                     enabled = !isGenerating,
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = LunaMint,
                         contentColor = ObsidianBackground,
@@ -814,15 +837,15 @@ private fun ResultActionChip(
     testTag: String,
 ) {
     Surface(
-        color = ObsidianSurfaceHigh,
-        shape = RoundedCornerShape(10.dp),
+        color = tint.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(50),
         modifier = Modifier
-            .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .border(1.dp, tint.copy(alpha = 0.55f), RoundedCornerShape(50))
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {

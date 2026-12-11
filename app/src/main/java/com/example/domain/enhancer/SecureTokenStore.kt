@@ -4,9 +4,13 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -24,28 +28,41 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureTokenStore(context: Context) {
 
     private val appContext = context.applicationContext
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val securePrefs = appContext.getSharedPreferences(PREF_SECURE_NAME, Context.MODE_PRIVATE)
     private val settingsPrefs = appContext.getSharedPreferences(PREF_SETTINGS_NAME, Context.MODE_PRIVATE)
     private val projectsFile = File(appContext.filesDir, "luna_enhancer_projects.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
 
-    private val _maskedToken = MutableStateFlow(loadMaskedToken())
+    private val _maskedToken = MutableStateFlow("")
     val maskedToken: StateFlow<String> = _maskedToken.asStateFlow()
 
-    private val _hasToken = MutableStateFlow(!getRawToken().isNullOrBlank())
+    private val _hasToken = MutableStateFlow(securePrefs.contains(KEY_TOKEN_CIPHERTEXT))
     val hasToken: StateFlow<Boolean> = _hasToken.asStateFlow()
 
-    private val _maskedGeminiKey = MutableStateFlow(maskApiKey(getRawGeminiKey()))
+    private val _maskedGeminiKey = MutableStateFlow("")
     val maskedGeminiKey: StateFlow<String> = _maskedGeminiKey.asStateFlow()
 
-    private val _hasGeminiKey = MutableStateFlow(!getRawGeminiKey().isNullOrBlank())
+    private val _hasGeminiKey = MutableStateFlow(securePrefs.contains(KEY_GEMINI_CIPHERTEXT))
     val hasGeminiKey: StateFlow<Boolean> = _hasGeminiKey.asStateFlow()
 
     private val _settings = MutableStateFlow(loadAppSettings())
     val settings: StateFlow<EnhancerAppSettings> = _settings.asStateFlow()
 
-    private val _projects = MutableStateFlow(loadProjectsFromDisk())
+    private val _projects = MutableStateFlow<List<EnhancedProjectRecord>>(emptyList())
     val projects: StateFlow<List<EnhancedProjectRecord>> = _projects.asStateFlow()
+
+    init {
+        ioScope.launch {
+            val rawTok = getRawToken()
+            _maskedToken.value = huggingface_config.maskToken(rawTok)
+            _hasToken.value = !rawTok.isNullOrBlank()
+            val rawGem = getRawGeminiKey()
+            _maskedGeminiKey.value = maskApiKey(rawGem)
+            _hasGeminiKey.value = !rawGem.isNullOrBlank()
+            _projects.value = loadProjectsFromDisk()
+        }
+    }
 
     fun saveToken(rawToken: String): Result<String> {
         val cleaned = rawToken.trim()
@@ -141,7 +158,7 @@ class SecureTokenStore(context: Context) {
             .putBoolean(KEY_ANIMATED_BG, updated.animatedBackgroundEnabled)
             .putBoolean(KEY_REDUCE_MOTION, updated.reduceMotionEnabled)
             .putBoolean(KEY_SHOW_OPENING_ANIMATION, updated.showOpeningAnimation)
-            .apply()
+            .commit()
     }
 
     fun addProjectRecord(record: EnhancedProjectRecord) {

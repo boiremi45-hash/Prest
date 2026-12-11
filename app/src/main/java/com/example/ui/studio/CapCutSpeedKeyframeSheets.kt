@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,7 +35,6 @@ import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
@@ -88,7 +88,6 @@ import com.example.data.model.MaskShape
 import com.example.data.model.MaskSettings
 import com.example.data.model.MotionBlurDirection
 import com.example.data.model.MotionBlurSettings
-import com.example.data.model.SmoothReverseConfig
 import com.example.data.model.SpeedCurvePoint
 import com.example.data.model.SpeedMode
 import com.example.data.model.SpeedSettings
@@ -105,6 +104,7 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.TextSecondary
 import java.util.Locale
 import kotlin.math.abs
@@ -120,30 +120,45 @@ fun SheetHeader(
     onReset: (() -> Unit)? = null,
     onClose: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (onReset != null) {
-            TextButton(onClick = onReset) {
-                Icon(Icons.Filled.Refresh, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Reset", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.08f)),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (onReset != null) {
+                TextButton(onClick = onReset) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Reset", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                }
+            } else {
+                Spacer(modifier = Modifier.width(40.dp))
             }
-        } else {
-            Spacer(modifier = Modifier.width(40.dp))
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1)
-            if (subtitle != null) {
-                Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = CyberCyan, maxLines = 1)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = Color.White, maxLines = 1)
+                if (subtitle != null) {
+                    Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = CyberCyan, maxLines = 1)
+                }
             }
-        }
-        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.Filled.Check, contentDescription = "Apply and close", tint = LunaMint)
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(LunaMint.copy(alpha = 0.14f))
+                    .border(1.dp, LunaMint.copy(alpha = 0.45f), androidx.compose.foundation.shape.CircleShape),
+            ) {
+                Icon(Icons.Filled.Check, contentDescription = "Apply and close", tint = LunaMint)
+            }
         }
     }
 }
@@ -751,6 +766,14 @@ fun TransformToolSheet(
                         modifier = Modifier.testTag("transform_mirror"),
                     )
                 }
+                OutlinedButton(
+                    onClick = onReset,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = StudioAmber),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("reset_transform_button"),
+                ) {
+                    Text("Reset Transform", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
             }
 
             // Keyframe ON/OFF Toggle (Default = OFF) + Add/Delete/Delete All Keyframe Controls
@@ -1104,7 +1127,6 @@ fun ReverseClipsSheet(
     reverseProgress: ReverseProgressState?,
     onReverseSelected: (clipIds: List<String>, reverseAudio: Boolean) -> Unit,
     onReverseAll: (reverseAudio: Boolean) -> Unit,
-    onSmoothReverse: () -> Unit,
     onClose: () -> Unit,
 ) {
     val importedClips = remember(clips) {
@@ -1313,25 +1335,6 @@ fun ReverseClipsSheet(
                 }
             }
 
-            Button(
-                onClick = {
-                    onSmoothReverse()
-                    onClose()
-                },
-                enabled = reverseProgress == null && importedClips.isNotEmpty(),
-                colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
-                modifier = Modifier.fillMaxWidth().testTag("smooth_reverse_from_sheet_button"),
-            ) {
-                Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Boomerang (Forward → Reverse → Forward)",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
             val selectedIds = importedClips.filter { checkedIds[it.id] == true }.map { it.id }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1357,101 +1360,6 @@ fun ReverseClipsSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun SmoothReverseSettingsSheet(
-    clip: VideoClipSegment,
-    onUpdateConfig: (groupId: String, config: SmoothReverseConfig) -> Unit,
-    onUndo: () -> Unit,
-    onUnboomerang: () -> Unit = onUndo,
-    onClose: () -> Unit,
-) {
-    val groupId = clip.smoothReverseGroupId
-    val initCfg = clip.smoothReverseConfig ?: SmoothReverseConfig(segmentDurationMs = clip.baseDurationMs())
-    var loopCount by remember(clip.id, initCfg) { mutableIntStateOf(initCfg.loopCount.coerceIn(1, 5)) }
-    val segDurSec = initCfg.segmentDurationMs.coerceAtLeast(clip.baseDurationMs()) / 1000f
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(ObsidianSurface)
-            .navigationBarsPadding()
-            .padding(bottom = 12.dp)
-            .testTag("smooth_reverse_settings_sheet"),
-    ) {
-        SheetHeader(
-            title = "Boomerang",
-            subtitle = String.format(
-                Locale.US,
-                "Forward → Reverse → Forward • %dx Loop (%.1fs clip)",
-                loopCount,
-                segDurSec,
-            ),
-            onClose = onClose,
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Loop Count (keeps full clip duration, 1x speed)",
-                style = MaterialTheme.typography.labelMedium,
-                color = TextSecondary,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                (1..5).forEach { count ->
-                    FilterChip(
-                        selected = loopCount == count,
-                        onClick = {
-                            loopCount = count
-                            if (groupId != null) {
-                                onUpdateConfig(groupId, initCfg.copy(loopCount = count))
-                            }
-                        },
-                        label = { Text("${count}x", fontWeight = FontWeight.Bold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = LunaMintContainer,
-                            selectedLabelColor = LunaMint,
-                        ),
-                        modifier = Modifier.testTag("boomerang_loop_$count"),
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        onUnboomerang()
-                        onClose()
-                    },
-                    modifier = Modifier.weight(1f).testTag("smooth_reverse_undo_button"),
-                ) {
-                    Text("Un-boomerang", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Button(
-                    onClick = {
-                        if (groupId != null) {
-                            onUpdateConfig(groupId, initCfg.copy(loopCount = loopCount))
-                        }
-                        onClose()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
-                    modifier = Modifier.weight(1f).testTag("smooth_reverse_apply_button"),
-                ) {
-                    Text("Done", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

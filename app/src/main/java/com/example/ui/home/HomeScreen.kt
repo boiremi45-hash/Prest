@@ -112,7 +112,6 @@ fun HomeScreen(
     onSelectTemplate: (CcPreset) -> Unit,
     onNavigateLibrary: () -> Unit,
     onImportCcClick: () -> Unit,
-    onOpenChatEditor: () -> Unit = {},
     onOpenEnhancer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     christmasThemeEnabled: Boolean = true,
@@ -126,132 +125,68 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(if (christmasThemeEnabled) Color.Transparent else ObsidianBackground),
-        contentPadding = PaddingValues(bottom = 28.dp),
+        contentPadding = PaddingValues(bottom = 92.dp),
     ) {
-        // LUNA Top Brand Header (Screenshot 2 / Christmas Glass Pills)
+        // LUNA Top Brand Header — exact 1:1 match to screenshot (Left Menu, Center LUNA + Crescent, Right Green Upload + Settings)
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("home_top_bar"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                if (christmasThemeEnabled) {
-                    LiquidGlassContainer(
-                        shape = CircleShape,
-                        reduceMotion = reduceMotionEnabled,
-                    ) {
-                        IconButton(
-                            onClick = onNavigateLibrary,
-                            modifier = Modifier.minimumInteractiveComponentSize(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Menu,
-                                contentDescription = "Browse Preset Library",
-                                tint = Color.White,
-                            )
-                        }
-                    }
+                IconButton(
+                    onClick = onNavigateLibrary,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("home_menu_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Menu,
+                        contentDescription = "Browse Preset Library",
+                        tint = Color.White,
+                    )
+                }
 
-                    LiquidGlassContainer(
-                        shape = RoundedCornerShape(50),
-                        reduceMotion = reduceMotionEnabled,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = "LUNA",
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp),
-                                ),
-                                color = Color.White,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            LunaCrescentMark(modifier = Modifier.size(24.dp))
-                        }
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "LUNA",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = androidx.compose.ui.unit.TextUnit(2.2f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        ),
+                        color = Color.White,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    LunaCrescentMark(modifier = Modifier.size(26.dp))
+                }
 
-                    LiquidGlassContainer(
-                        shape = RoundedCornerShape(50),
-                        reduceMotion = reduceMotionEnabled,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = onImportCcClick,
-                                modifier = Modifier.minimumInteractiveComponentSize(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.FileUpload,
-                                    contentDescription = "Add XML CC",
-                                    tint = Color.White,
-                                )
-                            }
-                            IconButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("home_settings_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Settings,
-                                    contentDescription = "Settings",
-                                    tint = Color.White,
-                                )
-                            }
-                        }
-                    }
-                } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = onNavigateLibrary,
-                        modifier = Modifier.minimumInteractiveComponentSize(),
+                        onClick = onImportCcClick,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_upload_cc_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Menu,
-                            contentDescription = "Browse Preset Library",
-                            tint = MaterialTheme.colorScheme.onBackground,
+                            imageVector = Icons.Filled.FileUpload,
+                            contentDescription = "Add XML CC",
+                            tint = LunaMint,
                         )
                     }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "LUNA",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = androidx.compose.ui.unit.TextUnit(2f, androidx.compose.ui.unit.TextUnitType.Sp),
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                            tint = Color(0xFFD0D5E8),
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        LunaCrescentMark(modifier = Modifier.size(26.dp))
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onImportCcClick,
-                            modifier = Modifier.minimumInteractiveComponentSize(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FileUpload,
-                                contentDescription = "Add XML CC",
-                                tint = LunaMint,
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("home_settings_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Settings,
-                                contentDescription = "Settings",
-                                tint = Color(0xFFD0D5E8),
-                            )
-                        }
                     }
                 }
             }
@@ -300,7 +235,7 @@ fun HomeScreen(
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 items(presets.take(8), key = { it.id.ifBlank { it.name } }) { preset ->
                     TemplateCircleItem(
@@ -308,108 +243,6 @@ fun HomeScreen(
                         christmasThemeEnabled = christmasThemeEnabled,
                         onClick = { onSelectTemplate(preset) },
                     )
-                }
-            }
-        }
-
-        // LUNA AI Chat Editor Featured Entry Card
-        item {
-            if (christmasThemeEnabled) {
-                LiquidGlassContainer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    reduceMotion = reduceMotionEnabled,
-                    tintOverlay = Color(0xFF0E3436).copy(alpha = 0.20f),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenChatEditor)
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                            .testTag("home_chat_editor_card"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ChatBubble,
-                                contentDescription = null,
-                                tint = ObsidianBackground,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "LUNA AI Chat Editor",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = "Describe any football or highlight edit in chat • Auto cuts, FX, CC & 4K",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.88f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF0E3436), ObsidianSurfaceHigh)
-                            )
-                        )
-                        .border(1.dp, LunaMint.copy(alpha = 0.65f), RoundedCornerShape(18.dp))
-                        .clickable(onClick = onOpenChatEditor)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("home_chat_editor_card"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ChatBubble,
-                            contentDescription = null,
-                            tint = ObsidianBackground,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "LUNA AI Chat Editor",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Describe any football or highlight edit in chat • Auto cuts, FX, CC & 4K",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFD5F2EA),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
         }
@@ -423,7 +256,7 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(24.dp),
                     reduceMotion = reduceMotionEnabled,
-                    tintOverlay = Color(0xFF0A2E36).copy(alpha = 0.22f),
+                    tintOverlay = Color(0xFF0A2E36).copy(alpha = 0.24f),
                 ) {
                     Row(
                         modifier = Modifier
@@ -433,18 +266,16 @@ fun HomeScreen(
                             .testTag("home_enhancer_card"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(CyberCyan, LunaMint))),
-                            contentAlignment = Alignment.Center,
+                        LunaGlowIconBadge(
+                            colors = listOf(CyberCyan, LunaMint),
+                            size = 44.dp,
+                            glowAlpha = 0.42f,
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AutoAwesome,
                                 contentDescription = null,
                                 tint = ObsidianBackground,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(23.dp),
                             )
                         }
                         Spacer(modifier = Modifier.width(14.dp))
@@ -470,30 +301,32 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(
                             Brush.linearGradient(
                                 listOf(ObsidianSurfaceHigh, LunaMintContainer)
                             )
                         )
-                        .border(1.dp, CyberCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .border(
+                            1.dp,
+                            Brush.verticalGradient(listOf(CyberCyan.copy(alpha = 0.65f), CyberCyan.copy(alpha = 0.24f))),
+                            RoundedCornerShape(22.dp),
+                        )
                         .clickable(onClick = onOpenEnhancer)
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                         .testTag("home_enhancer_card"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(CyberCyan, LunaMint))),
-                        contentAlignment = Alignment.Center,
+                    LunaGlowIconBadge(
+                        colors = listOf(CyberCyan, LunaMint),
+                        size = 44.dp,
+                        glowAlpha = 0.36f,
                     ) {
                         Icon(
                             imageVector = Icons.Filled.AutoAwesome,
                             contentDescription = null,
                             tint = ObsidianBackground,
-                            modifier = Modifier.size(24.dp),
+                            modifier = Modifier.size(23.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(14.dp))
@@ -534,6 +367,7 @@ fun HomeScreen(
                     LiquidGlassContainer(
                         shape = RoundedCornerShape(50),
                         reduceMotion = reduceMotionEnabled,
+                        borderColor = Color(0xFFFFE58F).copy(alpha = 0.55f),
                     ) {
                         Row(
                             modifier = Modifier
@@ -545,7 +379,7 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.Filled.CollectionsBookmark,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = Color(0xFFFFE58F),
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(5.dp))
@@ -587,7 +421,7 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     cornerRadius = 24.dp,
                     reduceMotion = reduceMotionEnabled,
-                    dashColor = Color(0xFFFFE58F).copy(alpha = 0.55f),
+                    dashColor = Color(0xFFFFE58F).copy(alpha = 0.58f),
                 ) {
                     Row(
                         modifier = Modifier
@@ -598,12 +432,10 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(LunaMint, CyberCyan))),
-                            contentAlignment = Alignment.Center,
+                        LunaGlowIconBadge(
+                            colors = listOf(LunaMint, CyberCyan),
+                            size = 44.dp,
+                            glowAlpha = 0.44f,
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Add,
@@ -634,12 +466,12 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(ObsidianSurface)
                         .drawBehind {
                             drawRoundRect(
                                 color = dashColor,
-                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                                cornerRadius = CornerRadius(22.dp.toPx(), 22.dp.toPx()),
                                 style = Stroke(
                                     width = 1.8.dp.toPx(),
                                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f),
@@ -652,12 +484,10 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(LunaMint),
-                        contentAlignment = Alignment.Center,
+                    LunaGlowIconBadge(
+                        colors = listOf(LunaMint, CyberCyan),
+                        size = 44.dp,
+                        glowAlpha = 0.36f,
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Add,
@@ -821,14 +651,14 @@ private fun TemplateCircleItem(
 
     Column(
         modifier = Modifier
-            .width(80.dp)
+            .width(78.dp)
             .clickable(onClick = onClick)
             .testTag("template_circle_${preset.id.ifBlank { preset.name }}"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
-                .size(68.dp)
+                .size(66.dp)
                 .clip(CircleShape)
                 .border(2.5.dp, Brush.linearGradient(badgeColors), CircleShape)
                 .padding(4.dp)

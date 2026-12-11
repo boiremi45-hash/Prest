@@ -47,13 +47,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ExportRecord
 import com.example.domain.video.UiState
+import androidx.compose.ui.graphics.Brush
+import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.DeepCyanContainer
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
+import com.example.ui.theme.LunaMint
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioSuccess
 import java.text.SimpleDateFormat
@@ -89,24 +93,26 @@ fun ExportsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(ObsidianSurfaceContainer)
-                .border(1.dp, OutlineSubtle, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow)))
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))),
+                    RoundedCornerShape(22.dp),
+                )
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(DeepVioletContainer),
-                contentAlignment = Alignment.Center,
+            LunaGlowIconBadge(
+                colors = listOf(CyberCyan, LunaMint),
+                size = 46.dp,
+                glowAlpha = 0.36f,
             ) {
                 Icon(
                     imageVector = Icons.Filled.HighQuality,
                     contentDescription = null,
-                    tint = ElectricViolet,
-                    modifier = Modifier.size(26.dp),
+                    tint = ObsidianBackground,
+                    modifier = Modifier.size(24.dp),
                 )
             }
 
@@ -279,9 +285,13 @@ private fun ExportRecordCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(ObsidianSurfaceContainer)
-            .border(1.dp, OutlineSubtle, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow)))
+            .border(
+                1.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.06f))),
+                RoundedCornerShape(20.dp),
+            )
             .padding(14.dp),
     ) {
         Row(
@@ -347,12 +357,12 @@ private fun ExportRecordCard(
             ) {
                 Button(
                     onClick = onPlay,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CyberCyan,
                         contentColor = ObsidianBackground,
                     ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PlayCircleOutline,
@@ -365,8 +375,8 @@ private fun ExportRecordCard(
 
                 OutlinedButton(
                     onClick = onSaveCopy,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.FolderOpen,

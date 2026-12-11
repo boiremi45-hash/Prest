@@ -70,6 +70,8 @@ import com.example.domain.enhancer.EnhancerComputeMode
 import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.enhancer.SecureTokenStore
 import com.example.domain.enhancer.huggingface_config
+import androidx.compose.ui.graphics.Brush
+import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
@@ -78,6 +80,7 @@ import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
 import kotlinx.coroutines.launch
@@ -121,39 +124,60 @@ fun LunaSettingsScreen(
             .background(ObsidianBackground),
     ) {
         // Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(ObsidianSurface)
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onNavigateBack,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("settings_back_button"),
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(ObsidianSurfaceLow, ObsidianBackground)))
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White,
-                )
+                IconButton(
+                    onClick = onNavigateBack,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("settings_back_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White,
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                LunaGlowIconBadge(
+                    colors = listOf(LunaMint, CyberCyan),
+                    size = 36.dp,
+                    glowAlpha = 0.34f,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Security,
+                        contentDescription = null,
+                        tint = ObsidianBackground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "LUNA AI Chat Editor (Gemini) & Enhancer (Hugging Face)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LunaMint,
+                    )
+                }
             }
-            Spacer(modifier = Modifier.width(4.dp))
-            Column {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "LUNA AI Chat Editor (Gemini) & Enhancer (Hugging Face)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = LunaMint,
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.08f)),
+            )
         }
 
         LazyColumn(
@@ -761,10 +785,14 @@ private fun SettingsCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(ObsidianSurfaceContainer)
-            .border(1.dp, OutlineSubtle, RoundedCornerShape(16.dp))
-            .padding(14.dp),
+            .clip(RoundedCornerShape(22.dp))
+            .background(Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow)))
+            .border(
+                1.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.06f))),
+                RoundedCornerShape(22.dp),
+            )
+            .padding(16.dp),
     ) {
         Text(
             text = title,
@@ -794,8 +822,9 @@ private fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(ObsidianSurfaceHigh)
+            .clip(RoundedCornerShape(16.dp))
+            .background(ObsidianSurfaceHigh.copy(alpha = 0.82f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

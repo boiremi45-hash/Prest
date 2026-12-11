@@ -78,6 +78,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import com.example.R
 import com.example.data.model.CcPreset
 import com.example.data.model.ExportRecord
@@ -86,6 +87,7 @@ import com.example.domain.chateditor.LunaChatEditorCoordinator
 import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoExportManager
+import com.example.ui.assistant.LunaFloatingAssistantOverlay
 import com.example.ui.chateditor.LunaChatEditorScreen
 import com.example.ui.enhancer.EnhancerScreen
 import com.example.ui.exports.ExportsScreen
@@ -165,13 +167,19 @@ fun LunaApp() {
     var showCreateProjectDialog by remember { mutableStateOf(false) }
 
     val enhancerCoordinator = remember(context) { LunaEnhancerCoordinator.getInstance(context) }
-    val chatEditorCoordinator = remember(context) { LunaChatEditorCoordinator.getInstance(context) }
     val enhancerBanner by enhancerCoordinator.globalBanner.collectAsStateWithLifecycle()
     val enhancerFeedback by enhancerCoordinator.statusFeedback.collectAsStateWithLifecycle()
     val enhancerSavedProjects by enhancerCoordinator.savedProjects.collectAsStateWithLifecycle()
     val enhancerAppSettings by enhancerCoordinator.appSettings.collectAsStateWithLifecycle()
     var showOpeningSplash by remember {
         mutableStateOf(enhancerCoordinator.consumeOpeningSplashForThisLaunch())
+    }
+    var mainContentReady by remember { mutableStateOf(!showOpeningSplash) }
+    LaunchedEffect(showOpeningSplash) {
+        if (!mainContentReady) {
+            withFrameNanos { }
+            mainContentReady = true
+        }
     }
     val scope = rememberCoroutineScope()
 
@@ -300,14 +308,15 @@ fun LunaApp() {
             .fillMaxSize()
             .background(ObsidianBackground),
     ) {
-        if (showChristmasHomeBg) {
-            ChristmasHomeBackground(
-                animateVideo = !showOpeningSplash && enhancerAppSettings.shouldPlayAnimatedChristmasVideo(),
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        if (mainContentReady) {
+            if (showChristmasHomeBg) {
+                ChristmasHomeBackground(
+                    animateVideo = !showOpeningSplash && enhancerAppSettings.shouldPlayAnimatedChristmasVideo(),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
-        Scaffold(
+            Scaffold(
             containerColor = if (showChristmasHomeBg) Color.Transparent else ObsidianBackground,
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -438,9 +447,6 @@ fun LunaApp() {
                                     shouldNavigateEditorOnImport = false
                                     xmlCcImportLauncher.launch(arrayOf("*/*"))
                                 },
-                                onOpenChatEditor = {
-                                    navController.navigate(ChatEditorRoute) { launchSingleTop = true }
-                                },
                                 onOpenEnhancer = {
                                     navController.navigate(EnhancerRoute) { launchSingleTop = true }
                                 },
@@ -536,6 +542,9 @@ fun LunaApp() {
                     }
 
                     composable<ChatEditorRoute> {
+                        val chatEditorCoordinator = remember(context) {
+                            LunaChatEditorCoordinator.getInstance(context)
+                        }
                         LunaChatEditorScreen(
                             coordinator = chatEditorCoordinator,
                             onNavigateBack = {
@@ -574,7 +583,17 @@ fun LunaApp() {
             }
             }
         }
-    }
+        }
+        }
+
+        if (!showOpeningSplash && (isInHome || isInEditor)) {
+            LunaFloatingAssistantOverlay(
+                viewModel = viewModel,
+                bottomClearanceDp = if (isInHome) 92.dp else 96.dp,
+                onNavigateEditor = { navigateTop(EditorRoute) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         if (showOpeningSplash) {
             OpeningSplashOverlay(
@@ -704,6 +723,7 @@ private class EditorViewModelBindings(viewModel: StudioViewModel) {
     val onCycleCanvasFit: () -> Unit = viewModel::cycleCanvasFitMode
     val onToggleBypass: () -> Unit = viewModel::toggleBypass
     val onStartExport: (com.example.domain.video.ExportConfig) -> Unit = viewModel::startHighQualityExport
+    val onStartTestPreviewExport: (com.example.domain.video.ExportConfig) -> Unit = viewModel::startTestPreviewExport
     val onCancelExport: () -> Unit = viewModel::cancelExport
     val onResetExportState: () -> Unit = viewModel::resetExportState
     val onShowToast: (String) -> Unit = viewModel::postStatusMessage
@@ -960,11 +980,6 @@ private fun EditorRouteHost(
         onReverseMultipleClips = { ids, isBatchAll, revAudio ->
             viewModel.reverseMultipleClips(context, ids, isBatchAll, revAudio)
         },
-        onSmoothAutoReverse = { viewModel.applySmoothAutoReverse(context) },
-        onUnboomerang = { viewModel.unboomerangSelectedClip(context) },
-        onUpdateSmoothReverseConfig = { gid, cfg ->
-            viewModel.updateSmoothReverseConfig(context, gid, cfg, commitHistory = false)
-        },
         onResetClipAll = bindings.onResetClipAll,
         onMoveClipToOverlay = bindings.onMoveClipToOverlay,
         onToggleMuteClip = bindings.onToggleMuteClip,
@@ -1032,6 +1047,7 @@ private fun EditorRouteHost(
         onCycleCanvasFit = bindings.onCycleCanvasFit,
         onToggleBypass = bindings.onToggleBypass,
         onStartExport = bindings.onStartExport,
+        onStartTestPreviewExport = bindings.onStartTestPreviewExport,
         onCancelExport = bindings.onCancelExport,
         onResetExportState = bindings.onResetExportState,
         onSaveCopyAs = onSaveCopyAs,
@@ -1137,24 +1153,23 @@ private fun LunaBottomBar(
                     destinations.take(2).forEach { item ->
                         BottomBarItem(item, isSelected(item), christmasGlass = true) { onNavigate(item) }
                     }
-                    Spacer(modifier = Modifier.size(60.dp))
+                    Spacer(modifier = Modifier.size(62.dp))
                     destinations.drop(2).forEach { item ->
                         BottomBarItem(item, isSelected(item), christmasGlass = true) { onNavigate(item) }
                     }
                 }
             }
 
-            Box(
+            com.example.ui.home.LunaGlowIconBadge(
+                colors = listOf(LunaMint, CyberCyan),
+                size = 56.dp,
+                glowAlpha = 0.45f,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset(y = (-12).dp)
-                    .size(56.dp)
-                    .shadow(12.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(LunaMint, CyberCyan)))
                     .clickable(onClick = onCenterCreateClick)
                     .testTag("bottom_bar_create_plus"),
-                contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Add,
@@ -1177,6 +1192,13 @@ private fun LunaBottomBar(
                     .fillMaxWidth()
                     .height(68.dp),
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(Color.White.copy(alpha = 0.09f)),
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1187,24 +1209,23 @@ private fun LunaBottomBar(
                     destinations.take(2).forEach { item ->
                         BottomBarItem(item, isSelected(item), christmasGlass = false) { onNavigate(item) }
                     }
-                    Spacer(modifier = Modifier.size(60.dp))
+                    Spacer(modifier = Modifier.size(62.dp))
                     destinations.drop(2).forEach { item ->
                         BottomBarItem(item, isSelected(item), christmasGlass = false) { onNavigate(item) }
                     }
                 }
 
-                // Centered elevated Mint '+' Circle Button (Screenshot 2)
-                Box(
+                // Centered elevated Mint-Cyan glowing '+' Circle Button
+                com.example.ui.home.LunaGlowIconBadge(
+                    colors = listOf(LunaMint, CyberCyan),
+                    size = 56.dp,
+                    glowAlpha = 0.36f,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .offset(y = (-10).dp)
-                        .size(56.dp)
-                        .shadow(10.dp, CircleShape)
                         .clip(CircleShape)
-                        .background(LunaMint)
                         .clickable(onClick = onCenterCreateClick)
                         .testTag("bottom_bar_create_plus"),
-                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
@@ -1232,9 +1253,16 @@ private fun BottomBarItem(
     }
     Column(
         modifier = Modifier
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(18.dp))
+            .then(
+                if (selected && !christmasGlass) {
+                    Modifier.background(LunaMint.copy(alpha = 0.14f))
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag(item.testTag),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CcPreset
+import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.DeepVioletContainer
 import com.example.ui.theme.ElectricViolet
@@ -87,6 +88,7 @@ import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.TextSecondary
@@ -573,21 +575,23 @@ fun AddMoreCcCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(LunaMintContainer.copy(alpha = 0.45f))
-            .border(1.2.dp, LunaMint.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(Brush.linearGradient(listOf(LunaMintContainer.copy(alpha = 0.55f), ObsidianSurfaceContainer)))
+            .border(
+                1.2.dp,
+                Brush.verticalGradient(listOf(LunaMint.copy(alpha = 0.80f), CyberCyan.copy(alpha = 0.30f))),
+                RoundedCornerShape(20.dp),
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag("add_more_cc_card"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(LunaMint),
-            contentAlignment = Alignment.Center,
+        LunaGlowIconBadge(
+            colors = listOf(LunaMint, CyberCyan),
+            size = 38.dp,
+            glowAlpha = 0.38f,
         ) {
             Icon(
                 imageVector = Icons.Filled.Add,
@@ -665,18 +669,28 @@ fun CcLibraryCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (isActive) LunaMintContainer.copy(alpha = 0.28f) else ObsidianSurfaceContainer)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (isActive) {
+                            Brush.verticalGradient(listOf(LunaMintContainer.copy(alpha = 0.38f), ObsidianSurfaceLow))
+                        } else {
+                            Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow))
+                        }
+                    )
                     .border(
                         width = if (isActive) 1.5.dp else 1.dp,
-                        color = if (isActive) LunaMint else OutlineSubtle,
-                        shape = RoundedCornerShape(16.dp),
+                        brush = if (isActive) {
+                            Brush.verticalGradient(listOf(LunaMint, CyberCyan.copy(alpha = 0.45f)))
+                        } else {
+                            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.06f)))
+                        },
+                        shape = RoundedCornerShape(20.dp),
                     )
                     .combinedClickable(
                         onClick = onTapApply,
                         onLongClick = { showContextMenu = true },
                     )
-                    .padding(12.dp)
+                    .padding(14.dp)
                     .testTag("cc_card_${cc.id.ifBlank { cc.name }}"),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -778,12 +792,12 @@ fun CcLibraryCard(
                 ) {
                     Button(
                         onClick = onTapApply,
-                        shape = RoundedCornerShape(9.dp),
+                        shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isActive) CyberCyan else LunaMint,
                             contentColor = ObsidianBackground,
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier.height(34.dp),
                     ) {
                         Text(

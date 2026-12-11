@@ -159,22 +159,17 @@ object VideoReverseProcessor {
         targetWidth: Int,
         targetHeight: Int,
         minFrameGapUs: Long = 16_667L,
-        isBoomerang: Boolean = false,
         onProgress: (percent: Int, label: String) -> Unit,
     ): Result<ReverseResult> = withContext(Dispatchers.IO) {
         val workDir = File(context.cacheDir, "rev_tmp_${UUID.randomUUID()}").apply { mkdirs() }
         val outDir = File(context.filesDir, "luna_media/reversed").apply { mkdirs() }
-        val prefix = if (isBoomerang) "boom" else "rev"
         val qualityTag = if (minFrameGapUs < 25_000L) "_hq" else ""
-        val outFile = File(outDir, "${prefix}_${clipId.take(12)}_${trimStartMs}_${trimEndMs}_${if (reverseAudio) "ra" else "fa"}$qualityTag.mp4")
+        val outFile = File(outDir, "rev_${clipId.take(12)}_${trimStartMs}_${trimEndMs}_${if (reverseAudio) "ra" else "fa"}$qualityTag.mp4")
         if (outFile.exists()) outFile.delete()
 
         val decodedFrames = mutableListOf<DecodedMemoryFrame>()
         try {
-            onProgress(
-                4,
-                if (isBoomerang) "Preparing Boomerang clip..." else "Inspecting clip...",
-            )
+            onProgress(4, "Inspecting clip...")
             val meta = VideoExportManager.readVideoMetadata(context, sourceUri)
             val srcDurMs = meta.durationMs.coerceAtLeast(250L)
             val safeStartMs = trimStartMs.coerceIn(0L, (srcDurMs - 200L).coerceAtLeast(0L))
@@ -189,7 +184,7 @@ object VideoReverseProcessor {
             val encH = (((rawH * scaleDown).roundToInt().coerceAtLeast(256)) / 2) * 2
 
             // Decode ALL frames into memory FIRST, then completely release decoder before starting encoder
-            onProgress(8, if (isBoomerang) "Capturing Boomerang frames..." else "Reversing...")
+            onProgress(8, "Reversing...")
             decodedFrames += extractFramesIntoMemory(
                 context = context,
                 uri = sourceUri,
@@ -200,8 +195,7 @@ object VideoReverseProcessor {
                 minFrameGapUs = minFrameGapUs,
                 onDecodeProgress = { p ->
                     val pct = 8 + (p * 42f).roundToInt().coerceIn(0, 42)
-                    val msg = if (isBoomerang) "Capturing Boomerang frames..." else "Reversing... $pct%"
-                    onProgress(pct, msg)
+                    onProgress(pct, "Reversing... $pct%")
                 },
             )
 
@@ -212,7 +206,7 @@ object VideoReverseProcessor {
             // Sort chronologically and reverse order in memory
             val reversedFrames = sortAndReverseChronologically(decodedFrames) { it.ptsUs }
 
-            onProgress(52, if (isBoomerang) "Encoding Boomerang clip..." else "Encoding reversed video...")
+            onProgress(52, "Encoding reversed video...")
             val videoOnlyFile = File(workDir, "video_rev.mp4")
             encodeMemoryFramesSequential(
                 reversedFrames = reversedFrames,
@@ -222,8 +216,7 @@ object VideoReverseProcessor {
                 outputFile = videoOnlyFile,
                 onEncodeProgress = { p ->
                     val pct = 52 + (p * 34f).roundToInt().coerceIn(0, 34)
-                    val msg = if (isBoomerang) "Encoding Boomerang clip..." else "Encoding reversed video..."
-                    onProgress(pct, msg)
+                    onProgress(pct, "Encoding reversed video...")
                 },
             )
 
@@ -251,14 +244,14 @@ object VideoReverseProcessor {
                 false
             }
 
-            onProgress(90, if (isBoomerang) "Finalizing Boomerang..." else "Finalizing reversed clip...")
+            onProgress(90, "Finalizing reversed clip...")
             if (hasAudio && audioFile.exists() && audioFile.length() > 0L) {
                 muxVideoAndAudio(videoOnlyFile, audioFile, outFile, spanDurMs)
             } else {
                 videoOnlyFile.copyTo(outFile, overwrite = true)
             }
 
-            onProgress(99, if (isBoomerang) "Boomerang ready" else "Video reversed")
+            onProgress(99, "Video reversed")
             Result.success(
                 ReverseResult(
                     reversedUri = Uri.fromFile(outFile),

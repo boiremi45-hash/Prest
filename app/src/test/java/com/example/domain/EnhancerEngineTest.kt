@@ -235,5 +235,18 @@ class EnhancerEngineTest {
 
         val openingOff = defaults.copy(showOpeningAnimation = false)
         assertFalse(openingOff.showOpeningAnimation)
+
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val custom = EnhancerAppSettings(
+            christmasThemeEnabled = false,
+            animatedBackgroundEnabled = false,
+            reduceMotionEnabled = true,
+            showOpeningAnimation = false,
+        )
+        val decoded = json.decodeFromString(
+            EnhancerAppSettings.serializer(),
+            json.encodeToString(EnhancerAppSettings.serializer(), custom),
+        )
+        assertEquals(custom, decoded)
     }
 }

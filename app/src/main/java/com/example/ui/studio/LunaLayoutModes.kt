@@ -873,11 +873,11 @@ fun LunaNodeInspectorPanel(
             // Pivot
             NodeInspectorRow("Pivot", hasKeyframeAtPlayhead, onToggleKeyframe) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CompactValSlider("PX", evaluatedTransform.pivotX, 0f..1f, Modifier.weight(1f)) {
-                        onUpdateTransform(evaluatedTransform.copy(pivotX = it))
+                    CompactValSlider("PX", evaluatedTransform.pivotX.coerceIn(-0.5f, 0.5f), -0.5f..0.5f, Modifier.weight(1f)) {
+                        onUpdateTransform(evaluatedTransform.copy(pivotX = it.coerceIn(-0.5f, 0.5f)))
                     }
-                    CompactValSlider("PY", evaluatedTransform.pivotY, 0f..1f, Modifier.weight(1f)) {
-                        onUpdateTransform(evaluatedTransform.copy(pivotY = it))
+                    CompactValSlider("PY", evaluatedTransform.pivotY.coerceIn(-0.5f, 0.5f), -0.5f..0.5f, Modifier.weight(1f)) {
+                        onUpdateTransform(evaluatedTransform.copy(pivotY = it.coerceIn(-0.5f, 0.5f)))
                     }
                 }
             }

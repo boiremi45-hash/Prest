@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -54,6 +55,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -78,6 +80,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -130,7 +133,6 @@ import com.example.data.model.MotionBlurSettings
 import com.example.data.model.OverlayTrackItem
 import com.example.data.model.PreviewQuality
 import com.example.data.model.RigBone
-import com.example.data.model.SmoothReverseConfig
 import com.example.data.model.SpeedMode
 import com.example.data.model.SpeedSettings
 import com.example.data.model.StabilizeMode
@@ -161,6 +163,7 @@ import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.lunaFontFamilyFor
@@ -258,9 +261,6 @@ fun StudioScreen(
     onFreezeClip: () -> Unit,
     onReverseClip: () -> Unit,
     onReverseMultipleClips: (List<String>, Boolean, Boolean) -> Unit,
-    onSmoothAutoReverse: () -> Unit,
-    onUnboomerang: () -> Unit = onSmoothAutoReverse,
-    onUpdateSmoothReverseConfig: (String, SmoothReverseConfig) -> Unit,
     onResetClipAll: () -> Unit,
     onMoveClipToOverlay: () -> Unit,
     onToggleMuteClip: (String) -> Unit,
@@ -328,6 +328,9 @@ fun StudioScreen(
     onCycleCanvasFit: () -> Unit,
     onToggleBypass: () -> Unit,
     onStartExport: (ExportConfig) -> Unit,
+    onStartTestPreviewExport: (ExportConfig) -> Unit = {
+        onStartExport(it.copy(maxDurationMs = 3_000L, isPreviewTest = true))
+    },
     onCancelExport: () -> Unit,
     onResetExportState: () -> Unit,
     onSaveCopyAs: (ExportRecord) -> Unit,
@@ -802,6 +805,10 @@ fun StudioScreen(
         proxyHeight,
         proxyFps,
         bypassEffects,
+        aspectPreset,
+        canvasFitMode,
+        customCanvasWidth,
+        customCanvasHeight,
         snapshot.ccEnabled,
         snapshot.ccTracks,
         activeChainSignature,
@@ -837,12 +844,17 @@ fun StudioScreen(
             filterPreset = activeCc,
             filterIntensity = activeCcIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
-            bypass = bypassEffects || isPreviewClipBakedProxy,
+            bypass = bypassEffects,
             bones = snapshot.bones,
             targetHeight = proxyHeight,
             targetFps = proxyFps,
             ccTracks = snapshot.ccTracks,
             ccEnabled = snapshot.ccEnabled,
+            aspectPreset = aspectPreset,
+            canvasFitMode = canvasFitMode,
+            customCanvasWidth = customCanvasWidth,
+            customCanvasHeight = customCanvasHeight,
+            isBakedProxy = isPreviewClipBakedProxy,
         )
         exoPlayer.setVideoEffects(fx)
         if (!isPlaying && !isScrubbingRef.get()) {
@@ -1156,7 +1168,15 @@ fun StudioScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ObsidianBackground)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            ObsidianSurfaceLow,
+                            ObsidianBackground,
+                        )
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.06f))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1171,13 +1191,13 @@ fun StudioScreen(
             }
             if (autosaveStatus != AutosaveStatus.IDLE) {
                 Surface(
-                    color = ObsidianSurfaceContainer,
-                    shape = RoundedCornerShape(8.dp),
+                    color = Color.White.copy(alpha = 0.07f),
+                    shape = RoundedCornerShape(50),
                     modifier = Modifier
                         .border(
                             1.dp,
-                            if (autosaveStatus == AutosaveStatus.SAVED) CyberCyan.copy(alpha = 0.45f) else OutlineSubtle,
-                            RoundedCornerShape(8.dp),
+                            if (autosaveStatus == AutosaveStatus.SAVED) CyberCyan.copy(alpha = 0.48f) else OutlineSubtle,
+                            RoundedCornerShape(50),
                         )
                         .testTag("autosave_status_pill"),
                 ) {
@@ -1185,16 +1205,16 @@ fun StudioScreen(
                         text = if (autosaveStatus == AutosaveStatus.SAVING) "Saving..." else "Autosaved",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (autosaveStatus == AutosaveStatus.SAVED) CyberCyan else TextSecondary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                     )
                 }
             }
             Spacer(modifier = Modifier.weight(1f))
             Surface(
-                color = ObsidianSurfaceContainer,
-                shape = RoundedCornerShape(8.dp),
+                color = Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(50),
                 modifier = Modifier
-                    .border(1.dp, CyberCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    .border(1.dp, CyberCyan.copy(alpha = 0.55f), RoundedCornerShape(50))
                     .clickable { showLayoutSwitcher = true }
                     .testTag("layout_switcher_button"),
             ) {
@@ -1202,20 +1222,22 @@ fun StudioScreen(
                     text = snapshot.editorLayoutMode.displayName,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = CyberCyan,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
             Surface(
-                color = ObsidianSurfaceContainer,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.clickable { showCompositionSettings = true },
+                color = Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                    .clickable { showCompositionSettings = true },
             ) {
                 Text(
                     text = projectResolution,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
@@ -1228,10 +1250,14 @@ fun StudioScreen(
                         showExportSheet = true
                     }
                 },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CyberCyan, contentColor = ObsidianBackground),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.height(34.dp).testTag("export_video_button"),
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = ObsidianBackground),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.linearGradient(listOf(LunaMint, CyberCyan)))
+                    .testTag("export_video_button"),
             ) {
                 Text("Export", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
             }
@@ -1282,11 +1308,7 @@ fun StudioScreen(
                                 isClickable = false
                                 isFocusable = false
                                 setKeepContentOnPlayerReset(true)
-                                resizeMode = when (canvasFitMode) {
-                                    CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                }
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1295,11 +1317,7 @@ fun StudioScreen(
                             }
                         },
                         update = { pv ->
-                            pv.resizeMode = when (canvasFitMode) {
-                                CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                            }
+                            pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         },
                         modifier = Modifier
                             .fillMaxSize()
@@ -1319,23 +1337,7 @@ fun StudioScreen(
                                     baseAdjust = spanClip.adjust,
                                     baseFilterIntensity = snapshot.filterIntensity,
                                 )
-                                val punchFrac = if (spanClip.cutFlashPunchOnStart && locMs in 0L..55L) {
-                                    1f - (locMs / 55f)
-                                } else 0f
-                                val punchScale = 1f + punchFrac * 0.08f
-                                val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(spanClip.id, snapshot.bones)
-                                val baseScale = (evalTransform.zoomPercent / 100f).coerceIn(0.10f, 5f) * spanClip.crop.scaleCrop * punchScale
-                                val sxRatio = if (spanClip.transform.scaleXLinked) 1f else (spanClip.transform.scaleXPercent / spanClip.transform.zoomPercent.coerceAtLeast(1f))
-                                val syRatio = if (spanClip.transform.scaleXLinked) 1f else (spanClip.transform.scaleYPercent / spanClip.transform.zoomPercent.coerceAtLeast(1f))
-                                val mirrorSign = if (spanClip.transform.mirrorHorizontal) -1f else 1f
-                                val flipVSign = if (spanClip.transform.flipVertical) -1f else 1f
                                 alpha = if (isV1Active) evalTransform.opacity.coerceIn(0f, 1f) else 0f
-                                transformOrigin = TransformOrigin(spanClip.transform.pivotX.coerceIn(0f, 1f), spanClip.transform.pivotY.coerceIn(0f, 1f))
-                                translationX = (evalTransform.posX + boneDelta.offsetX) * halfW
-                                translationY = -(evalTransform.posY + boneDelta.offsetY) * halfH
-                                scaleX = baseScale * sxRatio * mirrorSign
-                                scaleY = baseScale * syRatio * flipVSign
-                                rotationZ = evalTransform.rotateDeg + spanClip.crop.rotateDeg + boneDelta.rotationDeg
                             },
                     )
                     V1TimesliceAndPunchOverlay(
@@ -1360,7 +1362,10 @@ fun StudioScreen(
                             UpperVideoTrackPreviewLayer(
                                 trackIndex = trackIdx,
                                 snapshot = snapshot,
+                                aspectPreset = aspectPreset,
                                 canvasFitMode = canvasFitMode,
+                                customCanvasWidth = customCanvasWidth,
+                                customCanvasHeight = customCanvasHeight,
                                 projectFps = projectFps,
                                 proxyHeight = proxyHeight,
                                 proxyFps = proxyFps,
@@ -1629,15 +1634,15 @@ fun StudioScreen(
                     .padding(10.dp),
             ) {
                 Surface(
-                    color = ObsidianSurface.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(8.dp),
+                    color = ObsidianBackground.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(50),
                     modifier = Modifier
-                        .border(1.dp, OutlineSubtle, RoundedCornerShape(8.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
                         .clickable { showPreviewQualityMenu = true }
                         .testTag("preview_quality_badge"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -1686,19 +1691,24 @@ fun StudioScreen(
 
             // Top-right [CC ON / CC OFF] toggle badge
             Surface(
-                color = if (!snapshot.ccEnabled) ObsidianSurfaceHigh else ObsidianSurface.copy(alpha = 0.8f),
-                shape = RoundedCornerShape(8.dp),
+                color = if (!snapshot.ccEnabled) ObsidianSurfaceHigh.copy(alpha = 0.88f) else ObsidianBackground.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(50),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
+                    .border(
+                        1.dp,
+                        if (snapshot.ccEnabled) CyberCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.20f),
+                        RoundedCornerShape(50),
+                    )
                     .clickable(onClick = onToggleCcEnabled)
                     .testTag("toggle_bypass_button"),
             ) {
                 Text(
                     text = if (snapshot.ccEnabled) "CC ON" else "CC OFF",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = if (snapshot.ccEnabled) CyberCyan else Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
         }
@@ -1707,7 +1717,8 @@ fun StudioScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ObsidianBackground)
+                .background(ObsidianSurfaceLow)
+                .border(1.dp, Color.White.copy(alpha = 0.05f))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1743,13 +1754,18 @@ fun StudioScreen(
                         }
                     }
                 },
-                modifier = Modifier.size(36.dp).testTag("play_pause_button"),
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .testTag("play_pause_button"),
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (isPlaying) "Pause" else "Play",
                     tint = Color.White,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
 
@@ -1757,14 +1773,14 @@ fun StudioScreen(
 
             if (betweenKeyframesSeg != null) {
                 Surface(
-                    color = ObsidianSurfaceContainer,
-                    shape = RoundedCornerShape(8.dp),
+                    color = CyberCyan.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
                     modifier = Modifier
-                        .border(1.dp, CyberCyan, RoundedCornerShape(8.dp))
+                        .border(1.dp, CyberCyan.copy(alpha = 0.65f), RoundedCornerShape(50))
                         .clickable { activeSheet = ActiveEditorSheet.GRAPHS }
                         .testTag("keyframe_graphs_button"),
                 ) {
-                    Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.GraphicEq, null, tint = CyberCyan, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Graphs", style = MaterialTheme.typography.labelSmall, color = CyberCyan)
@@ -1993,9 +2009,6 @@ fun StudioScreen(
             onFreezeClip = onFreezeClip,
             onReverseClip = onReverseClip,
             onReverseMultipleClips = onReverseMultipleClips,
-            onSmoothAutoReverse = onSmoothAutoReverse,
-            onUnboomerang = onUnboomerang,
-            onUpdateSmoothReverseConfig = onUpdateSmoothReverseConfig,
             onResetClipAll = onResetClipAll,
             onToggleBeat = onToggleBeat,
             onUpdateSpeed = onUpdateSpeed,
@@ -2198,6 +2211,7 @@ fun StudioScreen(
         onToggleMagneticSnapping = onToggleMagneticSnapping,
         onApplyCompositionSettings = onApplyCompositionSettings,
         onStartExport = onStartExport,
+        onStartTestPreviewExport = onStartTestPreviewExport,
         onCancelExport = onCancelExport,
         onSaveCopyAs = onSaveCopyAs,
     )
@@ -2249,9 +2263,6 @@ private fun StudioBottomPanelHost(
     onFreezeClip: () -> Unit,
     onReverseClip: () -> Unit,
     onReverseMultipleClips: (List<String>, Boolean, Boolean) -> Unit,
-    onSmoothAutoReverse: () -> Unit,
-    onUnboomerang: () -> Unit,
-    onUpdateSmoothReverseConfig: (String, SmoothReverseConfig) -> Unit,
     onResetClipAll: () -> Unit,
     onToggleBeat: () -> Unit,
     onUpdateSpeed: (SpeedSettings) -> Unit,
@@ -2486,8 +2497,6 @@ private fun StudioBottomPanelHost(
                             onMoveToOverlay = onMoveClipToOverlay,
                             onFreeze = onFreezeClip,
                             onReverseToggle = onReverseClip,
-                            onSmoothReverse = onSmoothAutoReverse,
-                            onUnboomerang = onUnboomerang,
                             onResetClipAll = onResetClipAll,
                             onOpenSheet = onChangeActiveSheet,
                         )
@@ -2566,7 +2575,10 @@ private fun StudioBottomPanelHost(
                             { onChangeActiveSheet(ActiveEditorSheet.GRAPHS) }
                         } else null,
                         onFillCanvas = onFillCanvas,
-                        onReset = { onUpdateTextTransform(0f, -0.55f, 100f, 0f, 1f, true) },
+                        onReset = {
+                            onDeleteAllTransformKeyframes()
+                            onUpdateTextTransform(0f, -0.55f, 100f, 0f, 1f, true)
+                        },
                         onUpdateTransform = { tr, op ->
                             onUpdateTextTransform(tr.posX, tr.posY, tr.zoomPercent, tr.rotateDeg, op, false)
                         },
@@ -2904,14 +2916,6 @@ private fun StudioBottomPanelHost(
                 val allIds = snapshot.clips.filter { !it.sourceUriString.isNullOrBlank() }.map { it.id }
                 onReverseMultipleClips(allIds, true, revAudio)
             },
-            onSmoothReverse = onSmoothAutoReverse,
-            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
-        )
-        ActiveEditorSheet.SMOOTH_REVERSE -> SmoothReverseSettingsSheet(
-            clip = activeClip,
-            onUpdateConfig = onUpdateSmoothReverseConfig,
-            onUndo = onUndo,
-            onUnboomerang = onUnboomerang,
             onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
         )
         ActiveEditorSheet.TIMESLICE -> TimesliceToolSheet(
@@ -2972,6 +2976,7 @@ private fun StudioModalHost(
     onToggleMagneticSnapping: () -> Unit,
     onApplyCompositionSettings: (AspectPreset, Int, Int, String, Int, Long) -> Unit,
     onStartExport: (ExportConfig) -> Unit,
+    onStartTestPreviewExport: (ExportConfig) -> Unit,
     onCancelExport: () -> Unit,
     onSaveCopyAs: (ExportRecord) -> Unit,
 ) {
@@ -3047,11 +3052,7 @@ private fun StudioModalHost(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val progressTitle = if (reverseProgress.isBoomerang) {
-                        "Boomerang • ${reverseProgress.clipName}"
-                    } else {
-                        "Reversing ${reverseProgress.clipName} (${reverseProgress.currentClipIndex}/${reverseProgress.totalClips})"
-                    }
+                    val progressTitle = "Reversing ${reverseProgress.clipName} (${reverseProgress.currentClipIndex}/${reverseProgress.totalClips})"
                     Text(
                         text = progressTitle,
                         style = MaterialTheme.typography.titleSmall,
@@ -3062,7 +3063,7 @@ private fun StudioModalHost(
                     LinearProgressIndicator(
                         progress = { (reverseProgress.percent / 100f).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                        color = if (reverseProgress.isBoomerang) LunaMint else CyberCyan,
+                        color = CyberCyan,
                         trackColor = ObsidianSurfaceContainer,
                     )
                     Row(
@@ -3073,7 +3074,7 @@ private fun StudioModalHost(
                         Text(
                             "${reverseProgress.percent}%",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (reverseProgress.isBoomerang) LunaMint else CyberCyan,
+                            color = CyberCyan,
                         )
                     }
                 }
@@ -3103,6 +3104,7 @@ private fun StudioModalHost(
                 customWidth = customCanvasWidth,
                 customHeight = customCanvasHeight,
                 onStartExport = onStartExport,
+                onStartTestPreviewExport = onStartTestPreviewExport,
                 onCancelExport = onCancelExport,
                 onSaveCopyAs = onSaveCopyAs,
                 onDismiss = onDismissExportSheet,
@@ -3364,7 +3366,10 @@ private fun V1TimesliceAndPunchOverlay(
                 val mirrorSign = if (previewClip.transform.mirrorHorizontal) -1f else 1f
                 val flipVSign = if (previewClip.transform.flipVertical) -1f else 1f
                 alpha = evalTransform.opacity.coerceIn(0f, 1f)
-                transformOrigin = TransformOrigin(previewClip.transform.pivotX.coerceIn(0f, 1f), previewClip.transform.pivotY.coerceIn(0f, 1f))
+                transformOrigin = TransformOrigin(
+                    (0.5f + previewClip.transform.pivotX).coerceIn(0f, 1f),
+                    (0.5f - previewClip.transform.pivotY).coerceIn(0f, 1f),
+                )
                 translationX = (evalTransform.posX + boneDelta.offsetX) * halfW
                 translationY = -(evalTransform.posY + boneDelta.offsetY) * halfH
                 scaleX = baseScale * sxRatio * mirrorSign
@@ -3587,7 +3592,10 @@ private fun StudioTextsPreviewLayer(
 private fun UpperVideoTrackPreviewLayer(
     trackIndex: Int,
     snapshot: TimelineSnapshot,
+    aspectPreset: AspectPreset,
     canvasFitMode: CanvasFitMode,
+    customCanvasWidth: Int,
+    customCanvasHeight: Int,
     projectFps: Int,
     proxyHeight: Int,
     proxyFps: Int,
@@ -3750,6 +3758,10 @@ private fun UpperVideoTrackPreviewLayer(
         proxyHeight,
         proxyFps,
         bypassEffects,
+        aspectPreset,
+        canvasFitMode,
+        customCanvasWidth,
+        customCanvasHeight,
         snapshot.ccEnabled,
         snapshot.ccTracks,
         upperChainSignature,
@@ -3783,12 +3795,17 @@ private fun UpperVideoTrackPreviewLayer(
             filterPreset = activeCc,
             filterIntensity = activeCcIntensity,
             shaderParamsProvider = { shaderParamsRef.value },
-            bypass = bypassEffects || isUpperBakedProxy,
+            bypass = bypassEffects,
             bones = snapshot.bones,
             targetHeight = proxyHeight,
             targetFps = proxyFps,
             ccTracks = snapshot.ccTracks,
             ccEnabled = snapshot.ccEnabled,
+            aspectPreset = aspectPreset,
+            canvasFitMode = canvasFitMode,
+            customCanvasWidth = customCanvasWidth,
+            customCanvasHeight = customCanvasHeight,
+            isBakedProxy = isUpperBakedProxy,
         )
         upperPlayer.setVideoEffects(fx)
     }
@@ -3983,21 +4000,7 @@ private fun UpperVideoTrackPreviewLayer(
                         baseAdjust = fallbackClip.adjust,
                         baseFilterIntensity = snapshot.filterIntensity,
                     )
-                    val punchFrac = if (fallbackClip.cutFlashPunchOnStart && loc in 0L..55L) 1f - (loc / 55f) else 0f
-                    val punchScale = 1f + punchFrac * 0.08f
-                    val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(fallbackClip.id, snapshot.bones)
-                    val baseScale = (evalTransform.zoomPercent / 100f).coerceIn(0.10f, 5f) * fallbackClip.crop.scaleCrop * punchScale
-                    val sxRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleXPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
-                    val syRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleYPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
-                    val mirrorSign = if (fallbackClip.transform.mirrorHorizontal) -1f else 1f
-                    val flipVSign = if (fallbackClip.transform.flipVertical) -1f else 1f
                     alpha = evalTransform.opacity.coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(fallbackClip.transform.pivotX.coerceIn(0f, 1f), fallbackClip.transform.pivotY.coerceIn(0f, 1f))
-                    translationX = (evalTransform.posX + boneDelta.offsetX) * halfW
-                    translationY = -(evalTransform.posY + boneDelta.offsetY) * halfH
-                    scaleX = baseScale * sxRatio * mirrorSign
-                    scaleY = baseScale * syRatio * flipVSign
-                    rotationZ = evalTransform.rotateDeg + fallbackClip.crop.rotateDeg + boneDelta.rotationDeg
                 }
                 .then(
                     if (isSelected) Modifier.border(2.dp, CyberCyan, RoundedCornerShape(4.dp))
@@ -4011,11 +4014,7 @@ private fun UpperVideoTrackPreviewLayer(
                         isClickable = false
                         isFocusable = false
                         setKeepContentOnPlayerReset(true)
-                        resizeMode = when (canvasFitMode) {
-                            CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        }
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4024,16 +4023,43 @@ private fun UpperVideoTrackPreviewLayer(
                     }
                 },
                 update = { pv ->
-                    pv.resizeMode = when (canvasFitMode) {
-                        CanvasFitMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        CanvasFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    }
+                    pv.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 },
                 modifier = Modifier.fillMaxSize(),
             )
             if (timesliceActive) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val loc = (livePlayheadMsState.value - activeSpan.startMs).coerceIn(0L, fallbackClip.timelineDurationMs())
+                            val evalTransform = KeyframeEvaluator.evaluate(
+                                keyframes = fallbackClip.keyframes,
+                                localTimeMs = loc,
+                                baseTransform = fallbackClip.transform,
+                                baseOpacity = fallbackClip.opacity,
+                                baseAdjust = fallbackClip.adjust,
+                                baseFilterIntensity = snapshot.filterIntensity,
+                            )
+                            val punchFrac = if (fallbackClip.cutFlashPunchOnStart && loc in 0L..55L) 1f - (loc / 55f) else 0f
+                            val punchScale = 1f + punchFrac * 0.08f
+                            val boneDelta = VideoEffectsEngine.computeBoneTransformForItem(fallbackClip.id, snapshot.bones)
+                            val baseScale = (evalTransform.zoomPercent / 100f).coerceIn(0.10f, 5f) * fallbackClip.crop.scaleCrop * punchScale
+                            val sxRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleXPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
+                            val syRatio = if (fallbackClip.transform.scaleXLinked) 1f else (fallbackClip.transform.scaleYPercent / fallbackClip.transform.zoomPercent.coerceAtLeast(1f))
+                            val mirrorSign = if (fallbackClip.transform.mirrorHorizontal) -1f else 1f
+                            val flipVSign = if (fallbackClip.transform.flipVertical) -1f else 1f
+                            transformOrigin = TransformOrigin(
+                                (0.5f + fallbackClip.transform.pivotX).coerceIn(0f, 1f),
+                                (0.5f - fallbackClip.transform.pivotY).coerceIn(0f, 1f),
+                            )
+                            translationX = (evalTransform.posX + boneDelta.offsetX) * halfW
+                            translationY = -(evalTransform.posY + boneDelta.offsetY) * halfH
+                            scaleX = baseScale * sxRatio * mirrorSign
+                            scaleY = baseScale * syRatio * flipVSign
+                            rotationZ = evalTransform.rotateDeg + fallbackClip.crop.rotateDeg + boneDelta.rotationDeg
+                        },
+                ) {
                     val tick = timesliceCacheTick
                     val loc = (livePlayheadMsState.value - activeSpan.startMs).coerceIn(0L, fallbackClip.timelineDurationMs())
                     val curSrcMs = effStart + timelineToSourceMediaMs(fallbackClip, loc, spanDur)

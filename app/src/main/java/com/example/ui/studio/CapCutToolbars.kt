@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -98,7 +97,6 @@ enum class ActiveEditorSheet {
     ASPECT_RATIO,
     BACKGROUND,
     REVERSE,
-    SMOOTH_REVERSE,
     TIMESLICE,
     EFFECTS_BROWSER,
     PRO_EFFECT_CHAIN,
@@ -117,7 +115,8 @@ fun CapCutMainBottomBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(ObsidianBackground)
+            .background(ObsidianSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.06f))
             .height(64.dp)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp),
@@ -156,8 +155,6 @@ fun CapCutClipSelectedBar(
     onMoveToOverlay: () -> Unit,
     onFreeze: () -> Unit,
     onReverseToggle: () -> Unit,
-    onSmoothReverse: () -> Unit,
-    onUnboomerang: () -> Unit = onSmoothReverse,
     onResetClipAll: () -> Unit,
     onOpenSheet: (ActiveEditorSheet) -> Unit,
     modifier: Modifier = Modifier,
@@ -165,7 +162,8 @@ fun CapCutClipSelectedBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(ObsidianBackground)
+            .background(ObsidianSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.06f))
             .height(64.dp)
             .padding(start = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -173,10 +171,10 @@ fun CapCutClipSelectedBar(
         // Left sticky '<' back button matching CapCut clip menu
         Box(
             modifier = Modifier
-                .size(width = 34.dp, height = 46.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(ObsidianSurfaceContainer)
-                .border(1.dp, OutlineSubtle, RoundedCornerShape(8.dp))
+                .size(width = 36.dp, height = 46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
                 .clickable(onClick = onBack)
                 .testTag("clip_menu_back"),
             contentAlignment = Alignment.Center,
@@ -259,34 +257,13 @@ fun CapCutClipSelectedBar(
                 highlightColor = if (clip.isFrozen) CyberCyan else Color.White,
                 onClick = onFreeze,
             )
-            val isBoomerang = clip.smoothReverseRole != com.example.data.model.SmoothReverseRole.NONE
-            val isPureReversed = clip.isReversed && !isBoomerang
             ToolbarActionItem(
                 icon = Icons.Filled.Restore,
-                label = if (isPureReversed) "Un-reverse" else "Reverse",
+                label = if (clip.isReversed) "Un-reverse" else "Reverse",
                 tag = "clip_tool_reverse",
-                highlightColor = if (isPureReversed) CyberCyan else Color.White,
+                highlightColor = if (clip.isReversed) CyberCyan else Color.White,
                 onClick = onReverseToggle,
             )
-            ToolbarActionItem(
-                icon = Icons.Filled.Repeat,
-                label = if (isBoomerang) "Un-boomerang" else "Boomerang",
-                tag = "clip_tool_smooth_reverse",
-                highlightColor = if (isBoomerang) LunaMint else Color.White,
-                onClick = {
-                    if (isBoomerang) onUnboomerang() else onSmoothReverse()
-                },
-            )
-            if (isBoomerang) {
-                val loopCount = (clip.smoothReverseConfig?.loopCount ?: 1).coerceIn(1, 5)
-                ToolbarActionItem(
-                    icon = Icons.Filled.Tune,
-                    label = "Loops ${loopCount}x",
-                    tag = "clip_tool_boomerang_loops",
-                    highlightColor = LunaMint,
-                    onClick = { onOpenSheet(ActiveEditorSheet.SMOOTH_REVERSE) },
-                )
-            }
             ToolbarActionItem(Icons.Filled.Vignette, "Mask", "clip_tool_mask") {
                 onOpenSheet(ActiveEditorSheet.MASK)
             }
@@ -400,17 +377,18 @@ private fun CapCutContextualTrackBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(ObsidianBackground)
+            .background(ObsidianSurface)
+            .border(1.dp, Color.White.copy(alpha = 0.06f))
             .height(64.dp)
             .padding(start = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(width = 34.dp, height = 46.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(ObsidianSurfaceContainer)
-                .border(1.dp, OutlineSubtle, RoundedCornerShape(8.dp))
+                .size(width = 36.dp, height = 46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
                 .clickable(onClick = onBack)
                 .testTag(backTag),
             contentAlignment = Alignment.Center,
@@ -446,10 +424,20 @@ private fun ToolbarActionItem(
     dimmed: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val isAccented = highlightColor == CyberCyan || highlightColor == LunaMint
     Column(
         modifier = Modifier
-            .width(62.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .width(64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (isAccented) {
+                    Modifier
+                        .background(highlightColor.copy(alpha = 0.10f))
+                        .border(1.dp, highlightColor.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .alpha(if (dimmed) 0.4f else 1f)
             .padding(vertical = 6.dp, horizontal = 2.dp)

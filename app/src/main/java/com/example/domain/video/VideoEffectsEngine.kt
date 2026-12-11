@@ -54,6 +54,7 @@ import com.example.domain.lut.CubeLutParser
 import com.example.ui.theme.lunaFontResIdFor
 import java.nio.ByteBuffer
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sin
@@ -180,6 +181,146 @@ object VideoEffectsEngine {
         return out
     }
 
+    internal fun pivotOffsetToNdc(pivotX: Float, pivotY: Float): Pair<Float, Float> {
+        val x = pivotX.coerceIn(-0.5f, 0.5f) * 2f
+        val y = pivotY.coerceIn(-0.5f, 0.5f) * 2f
+        return x to y
+    }
+
+    private fun presentationLayoutFor(fitMode: CanvasFitMode?): Int = when (fitMode) {
+        CanvasFitMode.STRETCH -> Presentation.LAYOUT_STRETCH_TO_FIT
+        CanvasFitMode.FILL, CanvasFitMode.WIDE_CINEMA -> Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        CanvasFitMode.FIT, null -> Presentation.LAYOUT_SCALE_TO_FIT
+    }
+
+    internal fun buildCanvasPresentation(
+        activeClip: VideoClipSegment,
+        exportConfig: ExportConfig?,
+        targetHeight: Int?,
+    ): Pair<Presentation, Float>? {
+        val customW = exportConfig?.customWidth ?: 0
+        val customH = exportConfig?.customHeight ?: 0
+        val layout = presentationLayoutFor(exportConfig?.canvasFitMode)
+        if (exportConfig?.aspectPreset == AspectPreset.CUSTOM && customW >= 240 && customH >= 240) {
+            val scale = if (targetHeight != null && targetHeight > 0 && customH > targetHeight) {
+                targetHeight.toFloat() / customH.toFloat()
+            } else {
+                1f
+            }
+            val evenW = (((customW * scale).roundToInt().coerceIn(240, 3840)) / 2) * 2
+            val evenH = (((customH * scale).roundToInt().coerceIn(240, 3840)) / 2) * 2
+            return Presentation.createForWidthAndHeight(evenW, evenH, layout) to (evenW.toFloat() / evenH.toFloat())
+        }
+        if (targetHeight != null && targetHeight > 0) {
+            val safeAspect = (exportConfig?.aspectPreset ?: AspectPreset.RATIO_9_16).ratio.coerceIn(0.3f, 3f)
+            val (evenW, evenH) = computeEvenExportDimensions(
+                targetShortOrHeight = targetHeight,
+                aspectRatio = safeAspect,
+                clipWidth = activeClip.width,
+                clipHeight = activeClip.height,
+            )
+            return Presentation.createForWidthAndHeight(evenW, evenH, layout) to (evenW.toFloat() / evenH.toFloat())
+        }
+        return null
+    }
+
+    private fun createClipMatrixTransformation(
+        activeClip: VideoClipSegment,
+        filterPreset: CcPreset,
+        filterIntensity: Float,
+        shaderParamsProvider: () -> LunaShaderParams,
+        includeClipTransformInGl: Boolean,
+        bones: List<RigBone>,
+        frameAspect: Float,
+    ): MatrixTransformation {
+        return MatrixTransformation { presentationTimeUs ->
+            val p = shaderParamsProvider()
+            val timeMs = presentationTimeUs / 1_000L
+            val eval = KeyframeEvaluator.evaluate(
+                keyframes = p.keyframes,
+                localTimeMs = timeMs,
+                baseTransform = p.baseTransform,
+                baseOpacity = p.baseOpacity,
+                baseAdjust = p.adjust,
+                baseFilterIntensity = filterIntensity,
+            )
+            val matrix = Matrix()
+            val stabilizeZoom = when (activeClip.stabilize) {
+                StabilizeMode.OFF -> 1.0f
+                StabilizeMode.MINIMAL -> 1.06f
+                StabilizeMode.RECOMMENDED -> 1.12f
+                StabilizeMode.MOST_STABLE -> 1.20f
+            }
+
+            val tSec = presentationTimeUs / 1_000_000.0
+            val fxZoom = if (filterPreset.zoomPulse > 0.02) {
+                (filterPreset.zoomPulse * filterIntensity * 0.16).toFloat() *
+                    (0.5f + 0.5f * sin(tSec * 2.0 * PI * 1.25).toFloat())
+            } else 0f
+            val shake = (filterPreset.shakeIntensity * filterIntensity).toFloat()
+            val boneDelta = computeBoneTransformForItem(activeClip.id, p.bones.ifEmpty { bones })
+
+            val cutPunch = if (!p.bypass && p.cutFlashPunchOnStart && timeMs in 0L..55L) {
+                0.16f * (1f - timeMs / 55f).coerceIn(0f, 1f)
+            } else 0f
+
+            if (includeClipTransformInGl) {
+                val zoomScale = ((eval.zoomPercent / 100f).coerceIn(0.10f, 3.8f) + cutPunch) *
+                    activeClip.crop.scaleCrop * stabilizeZoom
+                val mirrorX = if (activeClip.transform.mirrorHorizontal) -1f else 1f
+                val flipY = if (activeClip.transform.flipVertical) -1f else 1f
+                val sxExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleXPercent / 100f).coerceIn(0.2f, 4f)
+                val syExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleYPercent / 100f).coerceIn(0.2f, 4f)
+                val totalRot = eval.rotateDeg + activeClip.crop.rotateDeg + filterPreset.rotationDegrees.toFloat() + boneDelta.rotationDeg
+                val finalScaleX = (zoomScale + fxZoom + shake * 0.10f) * sxExtra * mirrorX
+                val finalScaleY = (zoomScale + fxZoom + shake * 0.10f) * syExtra * flipY
+
+                val (pvNdcX, pvNdcY) = pivotOffsetToNdc(activeClip.transform.pivotX, activeClip.transform.pivotY)
+                matrix.postTranslate(-pvNdcX, -pvNdcY)
+                matrix.postScale(finalScaleX, finalScaleY)
+                if (abs(totalRot) > 0.001f) {
+                    if (abs(frameAspect - 1f) > 0.001f) {
+                        matrix.postScale(frameAspect, 1f)
+                        matrix.postRotate(-totalRot)
+                        matrix.postScale(1f / frameAspect, 1f)
+                    } else {
+                        matrix.postRotate(-totalRot)
+                    }
+                }
+                matrix.postTranslate(pvNdcX, pvNdcY)
+
+                var tx = (eval.posX + boneDelta.offsetX).coerceIn(-1.5f, 1.5f)
+                var ty = (eval.posY + boneDelta.offsetY).coerceIn(-1.5f, 1.5f)
+                if (shake > 0.02f) {
+                    val amp = shake * 0.055f
+                    tx += (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
+                    ty += (sin(tSec * 29.0 + 1.1) * 0.6 + sin(tSec * 47.0) * 0.4).toFloat() * amp
+                }
+                matrix.postTranslate(tx, ty)
+            } else {
+                val previewGlScale = stabilizeZoom + fxZoom + cutPunch + shake * 0.10f
+                matrix.postScale(previewGlScale, previewGlScale)
+                if (abs(filterPreset.rotationDegrees) > 0.01) {
+                    val rot = filterPreset.rotationDegrees.toFloat()
+                    if (abs(frameAspect - 1f) > 0.001f) {
+                        matrix.postScale(frameAspect, 1f)
+                        matrix.postRotate(-rot)
+                        matrix.postScale(1f / frameAspect, 1f)
+                    } else {
+                        matrix.postRotate(-rot)
+                    }
+                }
+                if (shake > 0.02f) {
+                    val amp = shake * 0.055f
+                    val sx = (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
+                    val sy = (sin(tSec * 29.0 + 1.1) * 0.6 + sin(tSec * 47.0) * 0.4).toFloat() * amp
+                    matrix.postTranslate(sx, sy)
+                }
+            }
+            matrix
+        }
+    }
+
     fun buildPreviewEffects(
         context: Context,
         activeClip: VideoClipSegment,
@@ -198,14 +339,45 @@ object VideoEffectsEngine {
         targetFps: Int = 30,
         ccTracks: List<CcTrackItem> = emptyList(),
         ccEnabled: Boolean = true,
+        aspectPreset: AspectPreset = AspectPreset.RATIO_9_16,
+        canvasFitMode: CanvasFitMode = CanvasFitMode.FIT,
+        customCanvasWidth: Int = 1080,
+        customCanvasHeight: Int = 1920,
+        isBakedProxy: Boolean = false,
     ): List<Effect> {
         val safeProxyH = ((targetHeight.coerceIn(240, 720)) / 2) * 2
         val safeProxyFps = targetFps.coerceIn(12, 30)
+        val previewCanvasConfig = ExportConfig(
+            aspectPreset = aspectPreset,
+            canvasFitMode = canvasFitMode,
+            customWidth = customCanvasWidth,
+            customHeight = customCanvasHeight,
+        )
+        val presAndAspect = buildCanvasPresentation(
+            activeClip = activeClip,
+            exportConfig = previewCanvasConfig,
+            targetHeight = safeProxyH,
+        )
         if (bypass) {
-            val evenProxyW = (((safeProxyH * 16f / 9f).roundToInt().coerceIn(240, 1280)) / 2) * 2
-            return listOf(
+            return listOfNotNull(
                 FrameDropEffect.createDefaultFrameDropEffect(safeProxyFps.toFloat()),
-                Presentation.createForWidthAndHeight(evenProxyW, safeProxyH, Presentation.LAYOUT_SCALE_TO_FIT),
+                presAndAspect?.first ?: Presentation.createForHeight(safeProxyH),
+            )
+        }
+        if (isBakedProxy) {
+            val frameAspect = presAndAspect?.second ?: aspectPreset.ratio.coerceIn(0.3f, 3f)
+            return listOfNotNull(
+                FrameDropEffect.createDefaultFrameDropEffect(safeProxyFps.toFloat()),
+                presAndAspect?.first ?: Presentation.createForHeight(safeProxyH),
+                createClipMatrixTransformation(
+                    activeClip = activeClip,
+                    filterPreset = CcPreset(),
+                    filterIntensity = 0f,
+                    shaderParamsProvider = shaderParamsProvider,
+                    includeClipTransformInGl = true,
+                    bones = bones,
+                    frameAspect = frameAspect,
+                ),
             )
         }
         return buildPipelineEffects(
@@ -218,12 +390,13 @@ object VideoEffectsEngine {
             filterPreset = filterPreset,
             filterIntensity = filterIntensity,
             shaderParamsProvider = shaderParamsProvider,
-            includeClipTransformInGl = false,
+            includeClipTransformInGl = true,
             includeOverlaysAndTexts = false,
             targetHeight = safeProxyH,
             targetFps = safeProxyFps,
             applyProxyDownscaleFirst = true,
             bones = bones,
+            exportConfig = previewCanvasConfig,
             ccTracks = ccTracks,
             ccEnabled = ccEnabled,
         )
@@ -463,91 +636,51 @@ object VideoEffectsEngine {
     ): List<Effect> {
         val pipeline = mutableListOf<Effect>()
 
-        // 0. For Proxy Preview: downscale & limit FPS BEFORE GL shaders so CC ON never runs at 1080p/4K!
+        val canvasPres = buildCanvasPresentation(
+            activeClip = activeClip,
+            exportConfig = exportConfig,
+            targetHeight = targetHeight,
+        )
+        val resolvedFrameAspect = canvasPres?.second
+            ?: exportConfig?.let {
+                if (it.aspectPreset == AspectPreset.CUSTOM && it.customHeight > 0) {
+                    (it.customWidth.toFloat() / it.customHeight.toFloat()).coerceIn(0.3f, 3f)
+                } else {
+                    it.aspectPreset.ratio.coerceIn(0.3f, 3f)
+                }
+            }
+            ?: (activeClip.width.coerceAtLeast(1).toFloat() / activeClip.height.coerceAtLeast(1).toFloat())
+
+        // 0. Establish Canvas Resolution & Aspect FIRST so GL MatrixTransformation & Overlays share identical NDC space
         if (applyProxyDownscaleFirst) {
             if (targetFps != null && targetFps > 0) {
                 pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.coerceIn(1, 60).toFloat()))
             }
-            if (targetHeight != null && targetHeight > 0) {
+            if (canvasPres != null) {
+                pipeline.add(canvasPres.first)
+            } else if (targetHeight != null && targetHeight > 0) {
                 pipeline.add(Presentation.createForHeight((targetHeight / 2) * 2))
+            }
+        } else {
+            if (targetFps != null && targetFps in 1..54) {
+                pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.toFloat()))
+            }
+            if (canvasPres != null) {
+                pipeline.add(canvasPres.first)
             }
         }
 
         // 1. Keyframed + Stabilized + Crop + Bones + Filter MatrixTransformation
         pipeline.add(
-            MatrixTransformation { presentationTimeUs ->
-                val p = shaderParamsProvider()
-                val timeMs = presentationTimeUs / 1_000L
-                val eval = KeyframeEvaluator.evaluate(
-                    keyframes = p.keyframes,
-                    localTimeMs = timeMs,
-                    baseTransform = p.baseTransform,
-                    baseOpacity = p.baseOpacity,
-                    baseAdjust = p.adjust,
-                    baseFilterIntensity = filterIntensity,
-                )
-                val matrix = Matrix()
-                val stabilizeZoom = when (activeClip.stabilize) {
-                    StabilizeMode.OFF -> 1.0f
-                    StabilizeMode.MINIMAL -> 1.06f
-                    StabilizeMode.RECOMMENDED -> 1.12f
-                    StabilizeMode.MOST_STABLE -> 1.20f
-                }
-
-                val tSec = presentationTimeUs / 1_000_000.0
-                val fxZoom = if (filterPreset.zoomPulse > 0.02) {
-                    (filterPreset.zoomPulse * filterIntensity * 0.16).toFloat() *
-                        (0.5f + 0.5f * sin(tSec * 2.0 * PI * 1.25).toFloat())
-                } else 0f
-                val shake = (filterPreset.shakeIntensity * filterIntensity).toFloat()
-                val boneDelta = computeBoneTransformForItem(activeClip.id, p.bones.ifEmpty { bones })
-
-                val cutPunch = if (!p.bypass && p.cutFlashPunchOnStart && timeMs in 0L..55L) {
-                    0.16f * (1f - timeMs / 55f).coerceIn(0f, 1f)
-                } else 0f
-
-                if (includeClipTransformInGl) {
-                    val zoomScale = ((eval.zoomPercent / 100f).coerceIn(0.10f, 3.8f) + cutPunch) *
-                        activeClip.crop.scaleCrop * stabilizeZoom
-                    val mirrorX = if (activeClip.transform.mirrorHorizontal) -1f else 1f
-                    val flipY = if (activeClip.transform.flipVertical) -1f else 1f
-                    val sxExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleXPercent / 100f).coerceIn(0.2f, 4f)
-                    val syExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleYPercent / 100f).coerceIn(0.2f, 4f)
-                    val totalRot = eval.rotateDeg + activeClip.crop.rotateDeg + filterPreset.rotationDegrees.toFloat() + boneDelta.rotationDeg
-                    val finalScaleX = (zoomScale + fxZoom + shake * 0.10f) * sxExtra * mirrorX
-                    val finalScaleY = (zoomScale + fxZoom + shake * 0.10f) * syExtra * flipY
-
-                    val pvX = activeClip.transform.pivotX.coerceIn(-0.5f, 0.5f)
-                    val pvY = activeClip.transform.pivotY.coerceIn(-0.5f, 0.5f)
-                    matrix.postTranslate(-pvX, -pvY)
-                    matrix.postScale(finalScaleX, finalScaleY)
-                    matrix.postRotate(-totalRot)
-                    matrix.postTranslate(pvX, pvY)
-
-                    var tx = (eval.posX + boneDelta.offsetX).coerceIn(-1.5f, 1.5f)
-                    var ty = (eval.posY + boneDelta.offsetY).coerceIn(-1.5f, 1.5f)
-                    if (shake > 0.02f) {
-                        val amp = shake * 0.055f
-                        tx += (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
-                        ty += (sin(tSec * 29.0 + 1.1) * 0.6 + sin(tSec * 47.0) * 0.4).toFloat() * amp
-                    }
-                    matrix.postTranslate(tx, ty)
-                } else {
-                    // Preview renders posX/posY/zoom/rotate/mirror live via Compose graphicsLayer on TextureView!
-                    val previewGlScale = stabilizeZoom + fxZoom + cutPunch + shake * 0.10f
-                    matrix.postScale(previewGlScale, previewGlScale)
-                    if (kotlin.math.abs(filterPreset.rotationDegrees) > 0.01) {
-                        matrix.postRotate(-filterPreset.rotationDegrees.toFloat())
-                    }
-                    if (shake > 0.02f) {
-                        val amp = shake * 0.055f
-                        val sx = (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
-                        val sy = (sin(tSec * 29.0 + 1.1) * 0.6 + sin(tSec * 47.0) * 0.4).toFloat() * amp
-                        matrix.postTranslate(sx, sy)
-                    }
-                }
-                matrix
-            }
+            createClipMatrixTransformation(
+                activeClip = activeClip,
+                filterPreset = filterPreset,
+                filterIntensity = filterIntensity,
+                shaderParamsProvider = shaderParamsProvider,
+                includeClipTransformInGl = includeClipTransformInGl,
+                bones = bones,
+                frameAspect = resolvedFrameAspect,
+            )
         )
 
         // 2. Hardware 3D LUT for .cube Preset AND/OR RGB Curves + Highlights/Shadows/HSL/ColorWheel + XML CC Curves/HSL
@@ -676,37 +809,6 @@ object VideoEffectsEngine {
                         }
                     }
                 }
-            }
-        }
-
-        // 6. Export Frame Rate & Output Resolution (supports Custom WxH & Stretch)
-        if (!applyProxyDownscaleFirst) {
-            if (targetFps != null && targetFps in 1..54) {
-                pipeline.add(FrameDropEffect.createDefaultFrameDropEffect(targetFps.toFloat()))
-            }
-            val customW = exportConfig?.customWidth ?: 0
-            val customH = exportConfig?.customHeight ?: 0
-            if (exportConfig?.aspectPreset == AspectPreset.CUSTOM && customW >= 240 && customH >= 240) {
-                val layout = if (exportConfig.canvasFitMode == CanvasFitMode.STRETCH) {
-                    Presentation.LAYOUT_STRETCH_TO_FIT
-                } else {
-                    Presentation.LAYOUT_SCALE_TO_FIT
-                }
-                pipeline.add(Presentation.createForWidthAndHeight((customW / 2) * 2, (customH / 2) * 2, layout))
-            } else if (targetHeight != null && targetHeight > 0) {
-                val safeAspect = (exportConfig?.aspectPreset ?: AspectPreset.RATIO_9_16).ratio.coerceIn(0.3f, 3f)
-                val (evenW, evenH) = computeEvenExportDimensions(
-                    targetShortOrHeight = targetHeight,
-                    aspectRatio = safeAspect,
-                    clipWidth = activeClip.width,
-                    clipHeight = activeClip.height,
-                )
-                val layout = if (exportConfig?.canvasFitMode == CanvasFitMode.STRETCH) {
-                    Presentation.LAYOUT_STRETCH_TO_FIT
-                } else {
-                    Presentation.LAYOUT_SCALE_TO_FIT
-                }
-                pipeline.add(Presentation.createForWidthAndHeight(evenW, evenH, layout))
             }
         }
 

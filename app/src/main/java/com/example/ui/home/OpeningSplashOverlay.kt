@@ -3,7 +3,8 @@ package com.example.ui.home
 import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
-import android.view.LayoutInflater
+import android.view.TextureView
+import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -45,22 +46,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -68,9 +70,9 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.ObsidianBackground
@@ -101,10 +103,14 @@ fun OpeningSplashOverlay(
     }
     var isMuted by remember { mutableStateOf(initiallySilent) }
     var hasRenderedFirstFrame by remember { mutableStateOf(false) }
+    var videoW by remember { mutableFloatStateOf(720f) }
+    var videoH by remember { mutableFloatStateOf(720f) }
     var showBottomControls by remember { mutableStateOf(false) }
     var dontShowAgain by remember { mutableStateOf(false) }
     var isDissolvingOut by remember { mutableStateOf(false) }
+    var isReleased by remember { mutableStateOf(false) }
     var dissolveDurationMs by remember { mutableStateOf(720) }
+    var attachVideoSurface by remember { mutableStateOf(false) }
 
     val overlayAlpha by animateFloatAsState(
         targetValue = if (isDissolvingOut) 0f else 1f,
@@ -112,26 +118,34 @@ fun OpeningSplashOverlay(
         label = "openingSplashAlpha",
     )
 
-    val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            val rawUri = Uri.parse("android.resource://${context.packageName}/${R.raw.luna_opening_splash}")
-            val audioAttrs = AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build()
-            setAudioAttributes(audioAttrs, false)
-            volume = if (initiallySilent) 0f else 1f
-            repeatMode = Player.REPEAT_MODE_OFF
-            setMediaItem(MediaItem.fromUri(rawUri))
-            prepare()
-            playWhenReady = true
+    var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+
+    LaunchedEffect(context) {
+        withFrameNanos { }
+        if (!isDissolvingOut && !isReleased) {
+            attachVideoSurface = true
+            exoPlayer = ExoPlayer.Builder(context).build().apply {
+                val rawUri = Uri.parse("android.resource://${context.packageName}/${R.raw.luna_opening_splash}")
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build()
+                setAudioAttributes(audioAttrs, false)
+                volume = if (initiallySilent) 0f else 1f
+                repeatMode = Player.REPEAT_MODE_OFF
+                setMediaItem(MediaItem.fromUri(rawUri))
+                prepare()
+                playWhenReady = true
+            }
         }
     }
 
     fun triggerSkipExit() {
         if (isDissolvingOut) return
-        exoPlayer.volume = 0f
-        exoPlayer.pause()
+        if (!isReleased) {
+            exoPlayer?.volume = 0f
+            exoPlayer?.pause()
+        }
         dissolveDurationMs = 260
         isDissolvingOut = true
     }
@@ -141,9 +155,17 @@ fun OpeningSplashOverlay(
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer) {
+        val player = exoPlayer
         val playerListener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 hasRenderedFirstFrame = true
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoW = videoSize.width * videoSize.pixelWidthHeightRatio
+                    videoH = videoSize.height.toFloat()
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -154,32 +176,39 @@ fun OpeningSplashOverlay(
             }
         }
         val lifecycleObserver = LifecycleEventObserver { _, event ->
+            val p = exoPlayer ?: return@LifecycleEventObserver
+            if (isReleased) return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     if (!isDissolvingOut) {
-                        exoPlayer.playWhenReady = true
-                        exoPlayer.play()
+                        p.playWhenReady = true
+                        p.play()
                     }
                 }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
-                    exoPlayer.playWhenReady = false
-                    exoPlayer.pause()
+                    p.playWhenReady = false
+                    p.pause()
                 }
                 else -> Unit
             }
         }
-        exoPlayer.addListener(playerListener)
+        player?.addListener(playerListener)
         lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
         onDispose {
-            exoPlayer.removeListener(playerListener)
+            player?.removeListener(playerListener)
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            exoPlayer.release()
+            if (!isReleased && player != null) {
+                isReleased = true
+                player.release()
+            }
         }
     }
 
     // Sync mute state + gentle fade-out volume while dissolving at end
-    LaunchedEffect(isMuted, overlayAlpha, isDissolvingOut) {
+    LaunchedEffect(isMuted, overlayAlpha, isDissolvingOut, exoPlayer) {
+        val p = exoPlayer ?: return@LaunchedEffect
+        if (isReleased) return@LaunchedEffect
         val targetVol = if (isMuted) {
             0f
         } else if (isDissolvingOut && dissolveDurationMs <= 300) {
@@ -187,13 +216,15 @@ fun OpeningSplashOverlay(
         } else {
             overlayAlpha.coerceIn(0f, 1f)
         }
-        exoPlayer.volume = targetVol
+        p.volume = targetVol
     }
 
     // Poll playback position to reveal Skip bar at 3.0s and dissolve cleanly at the "Merry Christmas! LUNA" wreath
     LaunchedEffect(exoPlayer) {
-        while (!isDissolvingOut) {
-            val posMs = exoPlayer.currentPosition
+        val p = exoPlayer
+        val startMs = System.currentTimeMillis()
+        while (!isDissolvingOut && !isReleased) {
+            val posMs = p?.currentPosition?.takeIf { it > 0L } ?: (System.currentTimeMillis() - startMs)
             if (!showBottomControls && posMs >= SKIP_APPEAR_DELAY_MS) {
                 showBottomControls = true
             }
@@ -206,12 +237,18 @@ fun OpeningSplashOverlay(
         }
     }
 
-    // Complete dismissal after dissolve animation finishes
+    // Complete dismissal after dissolve animation finishes, releasing decoder slot before Home resumes
     LaunchedEffect(isDissolvingOut) {
         if (isDissolvingOut) {
             delay(dissolveDurationMs.toLong() + 30L)
-            exoPlayer.volume = 0f
-            exoPlayer.stop()
+            if (!isReleased) {
+                isReleased = true
+                runCatching {
+                    exoPlayer?.volume = 0f
+                    exoPlayer?.stop()
+                    exoPlayer?.release()
+                }
+            }
             onFinished()
         }
     }
@@ -221,46 +258,71 @@ fun OpeningSplashOverlay(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha }
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF284166),
-                        Color(0xFF1D304D),
-                        Color(0xFF121E32),
-                    )
-                )
-            )
             .clickable(
                 interactionSource = consumeTouchesSource,
                 indication = null,
                 onClick = {},
             ),
     ) {
-        // First-frame poster sits underneath until TextureView renders its first frame (prevents black flash)
-        if (!hasRenderedFirstFrame) {
-            Image(
-                painter = painterResource(id = R.drawable.bg_opening_first_frame),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        AndroidView(
-            factory = { ctx ->
-                val playerView = LayoutInflater.from(ctx)
-                    .inflate(R.layout.opening_splash_player_view, null, false) as PlayerView
-                playerView.player = exoPlayer
-                playerView.useController = false
-                playerView
-            },
-            update = { playerView ->
-                if (playerView.player !== exoPlayer) {
-                    playerView.player = exoPlayer
-                }
-            },
+        // First-frame poster stays mounted underneath so TextureView swaps in with zero black flash
+        Image(
+            painter = painterResource(id = R.drawable.bg_opening_first_frame),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
+
+        val readyPlayer = exoPlayer
+        if (attachVideoSurface && readyPlayer != null && !isReleased) {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        isOpaque = false
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(
+                                surface: android.graphics.SurfaceTexture,
+                                width: Int,
+                                height: Int,
+                            ) {
+                                applyTextureCenterCropMatrix(this@apply, videoW, videoH)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(
+                                surface: android.graphics.SurfaceTexture,
+                                width: Int,
+                                height: Int,
+                            ) {
+                                applyTextureCenterCropMatrix(this@apply, videoW, videoH)
+                            }
+
+                            override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean = true
+                            override fun onSurfaceTextureUpdated(surface: android.graphics.SurfaceTexture) = Unit
+                        }
+                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                            (v as? TextureView)?.let { tv ->
+                                applyTextureCenterCropMatrix(tv, videoW, videoH)
+                            }
+                        }
+                        readyPlayer.setVideoTextureView(this)
+                    }
+                },
+                update = { textureView ->
+                    if (!isReleased) {
+                        applyTextureCenterCropMatrix(textureView, videoW, videoH)
+                    }
+                },
+                onRelease = { textureView ->
+                    runCatching { readyPlayer.clearVideoTextureView(textureView) }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (hasRenderedFirstFrame) 1f else 0f },
+            )
+        }
 
         // Small mute/unmute icon at top-right during intro
         Box(
@@ -274,8 +336,15 @@ fun OpeningSplashOverlay(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.36f))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .background(Color.Black.copy(alpha = 0.34f))
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .border(
+                        width = 1.dp,
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.16f))
+                        ),
+                        shape = CircleShape,
+                    )
                     .testTag("splash_mute_toggle"),
             ) {
                 Icon(
@@ -308,8 +377,15 @@ fun OpeningSplashOverlay(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(
+                            width = 1.dp,
+                            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.40f), Color.White.copy(alpha = 0.16f))
+                            ),
+                            shape = RoundedCornerShape(50),
+                        )
                         .clickable {
                             val next = !dontShowAgain
                             dontShowAgain = next
@@ -345,10 +421,17 @@ fun OpeningSplashOverlay(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .border(1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.40f))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .border(
+                            width = 1.dp,
+                            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.18f))
+                            ),
+                            shape = RoundedCornerShape(50),
+                        )
                         .clickable(onClick = ::triggerSkipExit)
-                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
                         .testTag("splash_skip_button"),
                     contentAlignment = Alignment.Center,
                 ) {

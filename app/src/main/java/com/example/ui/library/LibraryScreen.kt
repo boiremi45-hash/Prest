@@ -55,11 +55,15 @@ import com.example.data.model.PresetCategory
 import com.example.domain.video.UiState
 import com.example.ui.components.AddMoreCcCard
 import com.example.ui.components.CcLibraryCard
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.LunaMintContainer
 import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurfaceContainer
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import java.util.Locale
 
@@ -102,20 +106,29 @@ fun LibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "LUNA CC Vault",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                LunaGlowIconBadge(
+                    colors = listOf(LunaMint, CyberCyan),
+                    size = 40.dp,
+                    glowAlpha = 0.35f,
+                ) {
                     Icon(
                         imageVector = Icons.Filled.CollectionsBookmark,
                         contentDescription = null,
-                        tint = LunaMint,
-                        modifier = Modifier.size(14.dp),
+                        tint = ObsidianBackground,
+                        modifier = Modifier.size(20.dp),
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "LUNA CC Vault",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
                     val countText = when (presetsState) {
                         is UiState.Success -> "My CCs ($myCcsCount) • ${presetsState.data.size} total"
                         is UiState.Loading -> "Loading CC vault..."
@@ -131,9 +144,9 @@ fun LibraryScreen(
 
             OutlinedButton(
                 onClick = onImportCcClick,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(50),
                 border = androidx.compose.foundation.BorderStroke(1.dp, LunaMint.copy(alpha = 0.7f)),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 modifier = Modifier.testTag("import_cc_button"),
             ) {
                 Icon(
@@ -170,7 +183,7 @@ fun LibraryScreen(
                 )
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(24.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = LunaMint,
                 unfocusedBorderColor = OutlineSubtle,
@@ -347,20 +360,22 @@ private fun EmptyVaultCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(ObsidianSurfaceContainer)
-            .border(1.dp, OutlineSubtle, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(22.dp))
+            .background(Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow)))
+            .border(
+                1.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.06f))),
+                RoundedCornerShape(22.dp),
+            )
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(LunaMintContainer),
-            contentAlignment = Alignment.Center,
+        LunaGlowIconBadge(
+            colors = listOf(LunaMint, CyberCyan),
+            size = 56.dp,
+            glowAlpha = 0.36f,
         ) {
-            Icon(Icons.Filled.MovieFilter, contentDescription = null, tint = LunaMint, modifier = Modifier.size(28.dp))
+            Icon(Icons.Filled.MovieFilter, contentDescription = null, tint = ObsidianBackground, modifier = Modifier.size(28.dp))
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(

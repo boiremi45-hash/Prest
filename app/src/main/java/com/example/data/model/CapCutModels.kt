@@ -1011,24 +1011,6 @@ data class TextTrackItem(
 )
 
 @Serializable
-enum class SmoothReverseRole {
-    NONE,
-    ORIGINAL,
-    REVERSED,
-}
-
-@Serializable
-data class SmoothReverseConfig(
-    val zoomPercent: Float = 140f,
-    val startSpeed: Float = 10.0f,
-    val endSpeed: Float = 0.1f,
-    val segmentDurationMs: Long = 400L,
-    val originalTrimStartMs: Long = 0L,
-    val originalTrimEndMs: Long = 8_000L,
-    val loopCount: Int = 1,
-)
-
-@Serializable
 enum class TimesliceMode(val label: String, val badgeLabel: String) {
     CAPCUT("Ghost Trail", "GHOST TRAIL"),
     NODE("Timeslice", "TIMESLICE"),
@@ -1186,9 +1168,6 @@ data class VideoClipSegment(
     val reversedUriString: String? = null,
     val reverseAudio: Boolean = true,
     val cutFlashPunchOnStart: Boolean = false,
-    val smoothReverseRole: SmoothReverseRole = SmoothReverseRole.NONE,
-    val smoothReverseGroupId: String? = null,
-    val smoothReverseConfig: SmoothReverseConfig? = null,
     val timeslice: TimesliceSettings = TimesliceSettings(),
     val isFrozen: Boolean = false,
     val freezeAtMs: Long = 0L,

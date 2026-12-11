@@ -45,11 +45,19 @@ data class ExportConfig(
     val canvasFitMode: CanvasFitMode = CanvasFitMode.FIT,
     val customWidth: Int = 1080,
     val customHeight: Int = 1920,
+    val maxDurationMs: Long? = null,
+    val isPreviewTest: Boolean = false,
 )
 
 sealed interface ExportUiState {
     data object Idle : ExportUiState
     data class Rendering(val progressPercent: Int, val stageLabel: String) : ExportUiState
+    data class TestPreviewReady(
+        val uri: Uri,
+        val durationMs: Long,
+        val fileSizeBytes: Long,
+        val resolutionLabel: String,
+    ) : ExportUiState
     data class Success(
         val record: ExportRecord,
         val savedLocationLabel: String,

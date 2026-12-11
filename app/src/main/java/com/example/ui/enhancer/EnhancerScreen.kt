@@ -119,6 +119,7 @@ import com.example.domain.enhancer.EnhancerPreCheck
 import com.example.domain.enhancer.EnhancerPresets
 import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.enhancer.huggingface_config
+import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
 import com.example.ui.theme.LunaMint
@@ -127,6 +128,7 @@ import com.example.ui.theme.ObsidianBackground
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.StudioAmber
 import kotlinx.coroutines.Dispatchers
@@ -248,98 +250,144 @@ fun EnhancerScreen(
             .background(ObsidianBackground),
     ) {
         // Top Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(ObsidianSurface)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onNavigateBack,
-                    modifier = Modifier.minimumInteractiveComponentSize(),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = Color.White,
-                    )
-                }
-                Column {
-                    Text(
-                        text = "LUNA Enhancer",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (isCloudMode) "Hugging Face Cloud AI" else "On-Device GPU Engine",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isCloudMode) CyberCyan else LunaMint,
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = {
-                        singleVideoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(ObsidianSurfaceLow, ObsidianBackground)
                         )
-                    },
-                ) {
-                    Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = LunaMint, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (selectedUri == null) "Pick Video" else "Change", color = LunaMint)
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("enhancer_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "LUNA Enhancer Settings",
-                        tint = Color.White,
                     )
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.minimumInteractiveComponentSize(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                        )
+                    }
+                    LunaGlowIconBadge(
+                        colors = if (isCloudMode) listOf(CyberCyan, LunaMint) else listOf(LunaMint, CyberCyan),
+                        size = 36.dp,
+                        glowAlpha = 0.35f,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = ObsidianBackground,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "LUNA Enhancer",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (isCloudMode) "Hugging Face Cloud AI" else "On-Device GPU Engine",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isCloudMode) CyberCyan else LunaMint,
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(
+                        color = LunaMint.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .border(1.dp, LunaMint.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .clickable {
+                                singleVideoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = LunaMint, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (selectedUri == null) "Pick Video" else "Change",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LunaMint,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("enhancer_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "LUNA Enhancer Settings",
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.08f)),
+            )
         }
 
         // Top Mode Switcher: [ON-DEVICE | CLOUD AI - HUGGING FACE]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ObsidianSurfaceContainer)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(ObsidianSurfaceLow)
+                .border(
+                    1.dp,
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.05f))),
+                    RoundedCornerShape(16.dp),
+                )
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             EnhancerComputeMode.entries.forEach { mode ->
                 val selected = appSettings.mode == mode
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             if (selected && mode == EnhancerComputeMode.CLOUD_HF) {
-                                ElectricViolet.copy(alpha = 0.25f)
+                                Brush.linearGradient(listOf(CyberCyan.copy(alpha = 0.24f), ElectricViolet.copy(alpha = 0.22f)))
                             } else if (selected) {
-                                LunaMintContainer
+                                Brush.linearGradient(listOf(LunaMintContainer, LunaMint.copy(alpha = 0.20f)))
                             } else {
-                                ObsidianSurfaceHigh
+                                Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
                             }
                         )
                         .border(
                             width = 1.dp,
                             color = when {
-                                selected && mode == EnhancerComputeMode.CLOUD_HF -> CyberCyan
-                                selected -> LunaMint
-                                else -> OutlineSubtle
+                                selected && mode == EnhancerComputeMode.CLOUD_HF -> CyberCyan.copy(alpha = 0.75f)
+                                selected -> LunaMint.copy(alpha = 0.75f)
+                                else -> Color.Transparent
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                         )
                         .clickable { coordinator.setComputeMode(mode) }
                         .padding(vertical = 9.dp, horizontal = 8.dp)
@@ -587,13 +635,21 @@ fun EnhancerScreen(
                         ) {
                             Button(
                                 onClick = { launchEnhanceFlow() },
+                                shape = RoundedCornerShape(50),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isCloudMode) CyberCyan else LunaMint,
+                                    containerColor = Color.Transparent,
                                     contentColor = ObsidianBackground,
                                 ),
+                                contentPadding = PaddingValues(horizontal = 14.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(50.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        Brush.linearGradient(
+                                            if (isCloudMode) listOf(CyberCyan, LunaMint) else listOf(LunaMint, CyberCyan)
+                                        )
+                                    )
                                     .testTag("enhance_primary_button"),
                             ) {
                                 Icon(
@@ -617,6 +673,7 @@ fun EnhancerScreen(
                                         startImmediately = false,
                                     )
                                 },
+                                shape = RoundedCornerShape(50),
                                 modifier = Modifier
                                     .height(50.dp)
                                     .testTag("add_to_queue_button"),
@@ -634,9 +691,13 @@ fun EnhancerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(ObsidianSurfaceContainer)
-                                .border(1.dp, OutlineSubtle, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow)))
+                                .border(
+                                    1.dp,
+                                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.06f))),
+                                    RoundedCornerShape(20.dp),
+                                )
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -669,9 +730,13 @@ fun EnhancerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(ObsidianSurfaceContainer)
-                                .border(1.dp, OutlineSubtle, RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow)))
+                                .border(
+                                    1.dp,
+                                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.06f))),
+                                    RoundedCornerShape(20.dp),
+                                )
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -1440,24 +1505,30 @@ private fun EmptyVideoPickStage(
         modifier = Modifier
             .fillMaxWidth()
             .padding(14.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(ObsidianSurfaceContainer)
-            .border(1.dp, OutlineSubtle, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(ObsidianSurfaceHigh.copy(alpha = 0.72f), ObsidianSurfaceContainer)
+                )
+            )
+            .border(
+                1.dp,
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.08f))),
+                RoundedCornerShape(24.dp),
+            )
             .clickable(onClick = onPickSingle)
             .padding(22.dp)
             .testTag("enhancer_empty_pick_card"),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .clip(CircleShape)
-                .background(LunaMintContainer),
-            contentAlignment = Alignment.Center,
+        LunaGlowIconBadge(
+            colors = listOf(LunaMint, CyberCyan),
+            size = 54.dp,
+            glowAlpha = 0.40f,
         ) {
-            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = LunaMint, modifier = Modifier.size(28.dp))
+            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ObsidianBackground, modifier = Modifier.size(28.dp))
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = "LUNA Enhancer",
             style = MaterialTheme.typography.titleMedium,
@@ -1473,11 +1544,15 @@ private fun EmptyVideoPickStage(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(
                 onClick = onPickSingle,
+                shape = RoundedCornerShape(50),
                 colors = ButtonDefaults.buttonColors(containerColor = LunaMint, contentColor = ObsidianBackground),
             ) {
                 Text("Pick Video", fontWeight = FontWeight.Bold)
             }
-            OutlinedButton(onClick = onPickBatch) {
+            OutlinedButton(
+                onClick = onPickBatch,
+                shape = RoundedCornerShape(50),
+            ) {
                 Text("Batch Add")
             }
         }
@@ -1493,23 +1568,37 @@ private fun PresetCard(
     Column(
         modifier = Modifier
             .width(156.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) LunaMintContainer else ObsidianSurfaceContainer)
-            .border(1.dp, if (selected) LunaMint else OutlineSubtle, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                if (selected) {
+                    Brush.verticalGradient(listOf(LunaMintContainer, ObsidianSurfaceLow))
+                } else {
+                    Brush.verticalGradient(listOf(ObsidianSurfaceContainer, ObsidianSurfaceLow))
+                }
+            )
+            .border(
+                width = 1.dp,
+                brush = if (selected) {
+                    Brush.verticalGradient(listOf(LunaMint, LunaMint.copy(alpha = 0.45f)))
+                } else {
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.06f)))
+                },
+                shape = RoundedCornerShape(18.dp),
+            )
             .clickable(onClick = onClick)
             .padding(12.dp)
             .testTag("enhancer_preset_${preset.id}"),
     ) {
         Surface(
             color = if (selected) LunaMint else ObsidianSurfaceHigh,
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(50),
         ) {
             Text(
                 text = preset.badge,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (selected) ObsidianBackground else CyberCyan,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             )
         }
         Spacer(modifier = Modifier.height(6.dp))

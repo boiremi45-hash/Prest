@@ -63,6 +63,7 @@ object MultiTrackExportRenderer {
         canvasFitMode: CanvasFitMode,
         targetHeight: Int,
         targetFps: Int,
+        maxDurationMs: Long? = null,
         isCancelled: () -> Boolean,
         onProgress: (Int) -> Unit,
     ): Result<CompositeResult> {
@@ -79,7 +80,12 @@ object MultiTrackExportRenderer {
             .associateWith { idx -> computeTrackSpans(visibleClips, idx) }
             .filterValues { it.isNotEmpty() }
 
-        val totalDurationMs = computeTotalVideoDurationMs(visibleClips).coerceAtLeast(500L)
+        val rawTotalDurationMs = computeTotalVideoDurationMs(visibleClips).coerceAtLeast(300L)
+        val totalDurationMs = if (maxDurationMs != null && maxDurationMs > 0L) {
+            rawTotalDurationMs.coerceAtMost(maxDurationMs).coerceAtLeast(300L)
+        } else {
+            rawTotalDurationMs.coerceAtLeast(500L)
+        }
         val safeH = if (aspectPreset == AspectPreset.CUSTOM) {
             ((snapshot.customCanvasHeight.coerceIn(240, 2160)) / 2) * 2
         } else {
@@ -250,7 +256,7 @@ object MultiTrackExportRenderer {
                     // Center bitmap at origin with optional normalized pivot
                     matrix.postTranslate(
                         -bw * (0.5f + clip.transform.pivotX.coerceIn(-0.5f, 0.5f)),
-                        -bh * (0.5f + clip.transform.pivotY.coerceIn(-0.5f, 0.5f)),
+                        -bh * (0.5f - clip.transform.pivotY.coerceIn(-0.5f, 0.5f)),
                     )
                     // Fit/Fill/Stretch canvas scale + user zoom + flips
                     matrix.postScale(baseFitScaleX * userScale * sxExtra * mirrorX, baseFitScaleY * userScale * syExtra * flipY)
