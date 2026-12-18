@@ -43,6 +43,7 @@ enum class AssistantActionKind {
     ADD_TEXT,
     ZOOM_TRANSFORM,
     RESET_TRANSFORM,
+    PRE_RENDER,
 }
 
 data class AssistantTimelineContext(
@@ -147,6 +148,8 @@ data class AssistantMessage(
     val upscaleProgressPercent: Int = 0,
     val upscaleResult: LunaUpscaleResult? = null,
     val notAvailableSuggestions: List<AssistantSuggestion> = emptyList(),
+    val aiXmlResult: com.example.domain.ai.AiXmlInterpretResult? = null,
+    val aiXmlApplied: Boolean = false,
 )
 
 /**
@@ -202,11 +205,13 @@ object LunaAssistantEngine {
         prompt: String,
         timelineContext: AssistantTimelineContext,
         geminiApiKey: String?,
+        openRouterApiKey: String? = null,
+        openRouterModelId: String = com.example.domain.ai.OpenRouterModels.AUTO_FREE_ID,
     ): AssistantPlanResult = withContext(Dispatchers.IO) {
         val cleaned = prompt.trim()
         if (cleaned.isBlank()) {
             return@withContext AssistantPlanResult.ActionPlan(
-                replyText = "Tell me what you want to apply — for example \"Add shake\", \"Reverse clip\", \"Speed 0.5x\", \"Add transition\", or \"Upscale 4K\".",
+                replyText = "Tell me what you want to apply — for example \"Add shake\", \"Reverse clip\", \"Speed 0.5x\", \"Pre-render\", or tap AI Read XML.",
                 action = buildDefaultShakeSpec(timelineContext, needsRange = true, needsParams = true),
                 shouldAskBeforeApplying = true,
                 usedGemini = false,
@@ -222,7 +227,22 @@ object LunaAssistantEngine {
             }
         }
 
-        // 2. Deterministic offline NLU fallback (never fakes unsupported tools)
+        // 2. Check OpenRouter free model (openrouter/free or selected :free model) if configured via Secrets
+        if (com.example.domain.ai.OpenRouterClient.isConfiguredKey(openRouterApiKey)) {
+            val orRes = runCatching {
+                callOpenRouterPlanner(
+                    apiKey = openRouterApiKey!!.trim(),
+                    modelId = openRouterModelId,
+                    prompt = cleaned,
+                    ctx = timelineContext,
+                )
+            }.getOrNull()
+            if (orRes != null) {
+                return@withContext orRes
+            }
+        }
+
+        // 3. Deterministic offline NLU fallback (never fakes unsupported tools)
         interpretLocally(cleaned, timelineContext, usedGemini = false)
     }
 
@@ -241,6 +261,23 @@ object LunaAssistantEngine {
         // Check known unsupported requests first
         unsupportedPatterns.firstOrNull { (token, _) -> low.contains(token) }?.let { (_, label) ->
             return buildNotAvailable(label, low, ctx, usedGemini)
+        }
+
+        // 0. PRE-RENDER / FIX EDITING LAG
+        if (low.contains("pre-render") || low.contains("prerender") || low.contains("pre render") ||
+            low.contains("fix lag") || low.contains("lagging") || low.contains("laggy") ||
+            low.contains("render cache") || low.contains("proxy cache") || low.contains("smooth preview")
+        ) {
+            return AssistantPlanResult.ActionPlan(
+                replyText = "Pre-rendering smooth proxy frames to eliminate editing lag.",
+                action = AssistantActionSpec(
+                    kind = AssistantActionKind.PRE_RENDER,
+                    title = "Pre-render Timeline",
+                    summary = "Bake smooth H.264 preview proxy cache",
+                ),
+                shouldAskBeforeApplying = false,
+                usedGemini = usedGemini,
+            )
         }
 
         // 1. UPSCALE / ENHANCE (Real Media3 Transformer 720p/1080p/2K/4K)
@@ -582,6 +619,32 @@ object LunaAssistantEngine {
             )
         }
 
+        // 11b. INSTALLED AI RUNTIME EFFECT EXTENSIONS (ext:*)
+        val matchedExt = com.example.domain.video.LunaDynamicEffectRegistry.extensions.value.firstOrNull { ext ->
+            val n = ext.name.trim().lowercase(Locale.US)
+            val idSpaced = ext.id.replace('_', ' ').lowercase(Locale.US)
+            (n.length >= 3 && low.contains(n)) || (idSpaced.length >= 3 && low.contains(idSpaced))
+        }
+        if (matchedExt != null) {
+            val intensity = explicitIntensity ?: matchedExt.defaultIntensity
+            val range = explicitRange ?: defaultEffectRange(ctx, fullClip = mentionsWholeRange(low))
+            return AssistantPlanResult.ActionPlan(
+                replyText = "Added installed extension ${matchedExt.name} (${(intensity * 100).toInt()}%) from ${formatSec(range.first)}s to ${formatSec(range.second)}s.",
+                action = AssistantActionSpec(
+                    kind = AssistantActionKind.CATALOG_EFFECT,
+                    title = matchedExt.name,
+                    summary = "${matchedExt.mode.label} • ${(intensity * 100).toInt()}% • ${formatSec(range.first)}s–${formatSec(range.second)}s",
+                    shaderKey = matchedExt.shaderKey(),
+                    startMs = range.first,
+                    endMs = range.second,
+                    intensity = intensity,
+                    secondaryParam = matchedExt.defaultP1,
+                ),
+                shouldAskBeforeApplying = false,
+                usedGemini = usedGemini,
+            )
+        }
+
         // 12. Anything not recognized cleanly -> explicit "not available yet" + 3 closest real LUNA tools
         return buildNotAvailable(
             requestedFeature = extractFeatureLabelFromPrompt(prompt),
@@ -591,13 +654,13 @@ object LunaAssistantEngine {
         )
     }
 
-    private fun callGeminiPlanner(
-        apiKey: String,
-        prompt: String,
-        ctx: AssistantTimelineContext,
-    ): AssistantPlanResult? {
+    private fun buildPlannerSystemText(): String {
         val effectList = LunaEffectsCatalog.allEffects.joinToString(", ") { "${it.shaderKey} (${it.name})" }
-        val systemText = """
+        val extList = com.example.domain.video.LunaDynamicEffectRegistry.extensions.value
+            .take(16)
+            .joinToString(", ") { "${it.shaderKey()} (${it.name})" }
+        val extClause = if (extList.isNotBlank()) "\n            - installed_extensions (also valid for catalog_effect): $extList" else ""
+        return """
             You are LUNA Assistant, an on-device mobile video editor AI inside LUNA Studio.
             Map the user's natural language request to ONE REAL editor action, OR set "supported": false if LUNA does NOT support that effect/feature.
             NEVER pretend an unsupported feature is supported.
@@ -609,16 +672,17 @@ object LunaAssistantEngine {
             - transition (Type from [DREAMY_FLASH, GLITCH_SPLIT, PUMPKIN_DROP, SPARKLE_POPS, LIGHT_TWIST, SCANLINE_GLITCH, PULSE_FADE, STRETCH_LEFT], duration_sec 0.1..0.8)
             - upscale (Media3 GPU Enhancer + Presentation scaler to target_resolution in [P720, P1080, K2, K4])
             - timeslice (Freeze frame vertical slices at playhead)
+            - pre_render (Pre-render proxy preview cache to fix editing lag/stutter)
             - color_auto (Smart auto color/contrast)
             - split (Split clip at playhead)
             - add_text (Add text overlay)
-            - catalog_effect (shader_key strictly from: $effectList)
+            - catalog_effect (shader_key strictly from: $effectList)$extClause
 
             Respond with ONE valid JSON object ONLY:
             {
               "supported": true | false,
               "requested_feature": "short name if unsupported",
-              "action_type": "shake" | "reverse" | "speed" | "transition" | "upscale" | "catalog_effect" | "timeslice" | "color_auto" | "split" | "add_text" | "none",
+              "action_type": "shake" | "reverse" | "speed" | "transition" | "upscale" | "catalog_effect" | "timeslice" | "pre_render" | "color_auto" | "split" | "add_text" | "none",
               "shader_key": "exact shaderKey or empty",
               "start_sec": number or null,
               "end_sec": number or null,
@@ -635,15 +699,44 @@ object LunaAssistantEngine {
               "reply": "1-2 short natural sentences"
             }
         """.trimIndent()
+    }
 
-        val userTurn = """
-            Active timeline context:
-            - clip: "${ctx.activeClipName}", clips=${ctx.clipCount}, has_media=${ctx.activeClipHasMedia}
-            - clip range: ${formatSec(ctx.activeClipStartMs)}s .. ${formatSec(ctx.activeClipEndMs)}s (total=${formatSec(ctx.totalDurationMs)}s, playhead=${formatSec(ctx.playheadMs)}s)
-            - current speed=${ctx.activeClipSpeed}x, reversed=${ctx.activeClipIsReversed}
+    private fun buildPlannerUserTurn(prompt: String, ctx: AssistantTimelineContext): String = """
+        Active timeline context:
+        - clip: "${ctx.activeClipName}", clips=${ctx.clipCount}, has_media=${ctx.activeClipHasMedia}
+        - clip range: ${formatSec(ctx.activeClipStartMs)}s .. ${formatSec(ctx.activeClipEndMs)}s (total=${formatSec(ctx.totalDurationMs)}s, playhead=${formatSec(ctx.playheadMs)}s)
+        - current speed=${ctx.activeClipSpeed}x, reversed=${ctx.activeClipIsReversed}
 
-            User command: "$prompt"
-        """.trimIndent()
+        User command: "$prompt"
+    """.trimIndent()
+
+    private suspend fun callOpenRouterPlanner(
+        apiKey: String,
+        modelId: String,
+        prompt: String,
+        ctx: AssistantTimelineContext,
+    ): AssistantPlanResult? {
+        val completion = com.example.domain.ai.OpenRouterClient.chatCompletion(
+            modelId = modelId,
+            systemPrompt = buildPlannerSystemText(),
+            userPrompt = buildPlannerUserTurn(prompt, ctx),
+            expectJson = true,
+            temperature = 0.2f,
+            maxTokens = 640,
+            apiKeyOverride = apiKey,
+        ).getOrNull() ?: return null
+        return runCatching {
+            parsePlannerJsonText(completion.content, prompt, ctx, usedCloud = true)
+        }.getOrNull()
+    }
+
+    private fun callGeminiPlanner(
+        apiKey: String,
+        prompt: String,
+        ctx: AssistantTimelineContext,
+    ): AssistantPlanResult? {
+        val systemText = buildPlannerSystemText()
+        val userTurn = buildPlannerUserTurn(prompt, ctx)
 
         val bodyObj = JsonObject(
             mapOf(
@@ -702,14 +795,18 @@ object LunaAssistantEngine {
             ?.get("content")?.jsonObject
             ?.get("parts")?.jsonArray?.firstOrNull()?.jsonObject
             ?.get("text")?.jsonPrimitive?.contentOrNull
-            ?.trim()
-            ?.removePrefix("```json")
-            ?.removePrefix("```")
-            ?.removeSuffix("```")
-            ?.trim()
             ?: return interpretLocally(originalPrompt, ctx, usedGemini = false)
+        return parsePlannerJsonText(text, originalPrompt, ctx, usedCloud = true)
+    }
 
-        val obj = jsonCodec.parseToJsonElement(text).jsonObject
+    private fun parsePlannerJsonText(
+        rawText: String,
+        originalPrompt: String,
+        ctx: AssistantTimelineContext,
+        usedCloud: Boolean,
+    ): AssistantPlanResult {
+        val cleaned = com.example.domain.ai.AiXmlPresetInterpreter.extractJsonObjectText(rawText)
+        val obj = jsonCodec.parseToJsonElement(cleaned).jsonObject
         val supported = obj["supported"]?.jsonPrimitive?.booleanOrNull ?: true
         if (!supported) {
             val feature = obj["requested_feature"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -875,7 +972,18 @@ object LunaAssistantEngine {
                     endMs = ctx.activeClipEndMs,
                 ),
                 shouldAskBeforeApplying = false,
-                usedGemini = true,
+                usedGemini = usedCloud,
+            )
+
+            "pre_render" -> AssistantPlanResult.ActionPlan(
+                replyText = reply.ifBlank { "Starting proxy pre-render to eliminate editing lag." },
+                action = AssistantActionSpec(
+                    kind = AssistantActionKind.PRE_RENDER,
+                    title = "Pre-render Timeline",
+                    summary = "Bake smooth H.264 preview proxy cache",
+                ),
+                shouldAskBeforeApplying = false,
+                usedGemini = usedCloud,
             )
 
             "color_auto" -> AssistantPlanResult.ActionPlan(
@@ -919,26 +1027,30 @@ object LunaAssistantEngine {
 
             "catalog_effect" -> {
                 val spec = LunaEffectsCatalog.byShaderKey(shaderKey)
-                if (spec == null) {
+                val ext = if (spec == null) com.example.domain.video.LunaDynamicEffectRegistry.findByShaderKey(shaderKey) else null
+                if (spec == null && ext == null) {
                     buildNotAvailable(
                         requestedFeature = extractFeatureLabelFromPrompt(originalPrompt),
                         promptLow = originalPrompt.lowercase(Locale.US),
                         ctx = ctx,
-                        usedGemini = true,
+                        usedGemini = usedCloud,
                     )
                 } else {
-                    val str = (intensity ?: spec.defaultIntensity).coerceIn(0.15f, 1.0f)
+                    val fxName = spec?.name ?: ext!!.name
+                    val fxKey = spec?.shaderKey ?: ext!!.shaderKey()
+                    val defaultInt = spec?.defaultIntensity ?: ext!!.defaultIntensity
+                    val str = (intensity ?: defaultInt).coerceIn(0.15f, 1.0f)
                     val ask = needsClarify || (!hasBounds && intensity == null)
                     AssistantPlanResult.ActionPlan(
                         replyText = reply.ifBlank {
-                            if (ask) "Pick the time range and ${spec.name} strength:"
-                            else "Added ${spec.name} (${(str * 100).toInt()}%) from ${formatSec(resolvedStart)}s to ${formatSec(resolvedEnd)}s."
+                            if (ask) "Pick the time range and $fxName strength:"
+                            else "Added $fxName (${(str * 100).toInt()}%) from ${formatSec(resolvedStart)}s to ${formatSec(resolvedEnd)}s."
                         },
                         action = AssistantActionSpec(
                             kind = AssistantActionKind.CATALOG_EFFECT,
-                            title = spec.name,
-                            summary = "${spec.name} • ${(str * 100).toInt()}% • ${formatSec(resolvedStart)}s–${formatSec(resolvedEnd)}s",
-                            shaderKey = spec.shaderKey,
+                            title = fxName,
+                            summary = "$fxName • ${(str * 100).toInt()}% • ${formatSec(resolvedStart)}s–${formatSec(resolvedEnd)}s",
+                            shaderKey = fxKey,
                             startMs = resolvedStart,
                             endMs = resolvedEnd,
                             intensity = str,
@@ -946,7 +1058,7 @@ object LunaAssistantEngine {
                             needsParamPrompt = ask,
                         ),
                         shouldAskBeforeApplying = ask,
-                        usedGemini = true,
+                        usedGemini = usedCloud,
                     )
                 }
             }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,9 +22,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
@@ -47,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,16 +68,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
+import com.example.domain.ai.OpenRouterClient
+import com.example.domain.ai.OpenRouterModels
 import com.example.domain.chateditor.LunaChatAiBrain
 import com.example.domain.enhancer.CloudModelChoice
 import com.example.domain.enhancer.EnhancerComputeMode
 import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.enhancer.SecureTokenStore
 import com.example.domain.enhancer.huggingface_config
+import com.example.domain.video.LunaDynamicEffectRegistry
+import com.example.domain.video.ProxyEffectPreviewCache
 import androidx.compose.ui.graphics.Brush
+import com.example.ui.assistant.OpenRouterModelPickerSheet
 import com.example.ui.home.LunaGlowIconBadge
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.ElectricViolet
@@ -100,6 +113,20 @@ fun LunaSettingsScreen(
     val hasToken by coordinator.hasToken.collectAsStateWithLifecycle()
     val maskedGeminiKey by coordinator.tokenStore.maskedGeminiKey.collectAsStateWithLifecycle()
     val hasGeminiKey by coordinator.tokenStore.hasGeminiKey.collectAsStateWithLifecycle()
+    val availableOrModels by OpenRouterClient.availableModels.collectAsStateWithLifecycle()
+    val preRenderProgress by ProxyEffectPreviewCache.progressState.collectAsStateWithLifecycle()
+    val installedExtensions by LunaDynamicEffectRegistry.extensions.collectAsStateWithLifecycle()
+    val isOpenRouterConfigured = remember { OpenRouterClient.isConfigured() }
+
+    var showOpenRouterPicker by remember { mutableStateOf(false) }
+    var isTestingOpenRouter by remember { mutableStateOf(false) }
+    var openRouterResultText by remember { mutableStateOf<String?>(null) }
+    var openRouterResultSuccess by remember { mutableStateOf(false) }
+
+    LaunchedEffect(context) {
+        LunaDynamicEffectRegistry.init(context)
+        ProxyEffectPreviewCache.refreshCacheStats(context)
+    }
 
     var geminiInput by remember { mutableStateOf("") }
     var showGeminiInput by remember { mutableStateOf(false) }
@@ -166,7 +193,7 @@ fun LunaSettingsScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "LUNA AI Chat Editor (Gemini) & Enhancer (Hugging Face)",
+                        text = "OpenRouter Free AI, Pre-render, Gemini & Enhancer",
                         style = MaterialTheme.typography.labelSmall,
                         color = LunaMint,
                     )
@@ -239,6 +266,312 @@ fun LunaSettingsScreen(
                         testTag = "settings_reduce_motion_switch",
                         onCheckedChange = { coordinator.setReduceMotionEnabled(it) },
                     )
+                }
+            }
+
+            // Section Header: OPENROUTER FREE AI MODELS
+            item {
+                Text(
+                    text = "OPENROUTER • FREE AI MODELS",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = CyberCyan,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            item {
+                SettingsCard(
+                    title = "OpenRouter XML Interpreter & Assistant",
+                    subtitle = "Default: openrouter/free • Reads XML presets & builds safe runtime extensions",
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ObsidianSurfaceHigh)
+                            .border(
+                                1.dp,
+                                if (isOpenRouterConfigured) LunaMint.copy(alpha = 0.4f) else StudioAmber.copy(alpha = 0.45f),
+                                RoundedCornerShape(12.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isOpenRouterConfigured) Icons.Filled.CheckCircle else Icons.Filled.Key,
+                            contentDescription = null,
+                            tint = if (isOpenRouterConfigured) LunaMint else StudioAmber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (isOpenRouterConfigured) {
+                                "OPENROUTER_API_KEY configured via AI Studio Secrets"
+                            } else {
+                                "Add OPENROUTER_API_KEY in the Secrets panel in AI Studio to use free OpenRouter models."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isOpenRouterConfigured) LunaMint else StudioAmber,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianSurfaceHigh.copy(alpha = 0.9f))
+                            .border(1.dp, CyberCyan.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                            .clickable { showOpenRouterPicker = true }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("settings_openrouter_model_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = CyberCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = OpenRouterModels.displayLabelFor(appSettings.selectedOpenRouterModelId, availableOrModels),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = appSettings.selectedOpenRouterModelId,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyberCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = "Change",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LunaMint,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Choose OpenRouter model",
+                            tint = LunaMint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            isTestingOpenRouter = true
+                            openRouterResultText = null
+                            scope.launch {
+                                val res = OpenRouterClient.testConnection(appSettings.selectedOpenRouterModelId)
+                                isTestingOpenRouter = false
+                                openRouterResultSuccess = res.isSuccess
+                                openRouterResultText = res.getOrElse { it.message ?: "Connection failed" }
+                            }
+                        },
+                        enabled = !isTestingOpenRouter && isOpenRouterConfigured,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_openrouter_test_button"),
+                    ) {
+                        if (isTestingOpenRouter) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = CyberCyan,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Testing OpenRouter…")
+                        } else {
+                            Text("Test OpenRouter Connection")
+                        }
+                    }
+
+                    openRouterResultText?.let { msg ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (openRouterResultSuccess) LunaMint else StudioAmber,
+                        )
+                    }
+                }
+            }
+
+            // Section Header: EDITOR PRE-RENDER CACHE
+            item {
+                Text(
+                    text = "EDITOR • PRE-RENDER CACHE",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = StudioAmber,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            item {
+                SettingsCard(
+                    title = "Smooth Proxy Pre-render",
+                    subtitle = "Eliminates editing lag using local H.264 proxies (Export always uses original full-res)",
+                ) {
+                    SettingsSwitchRow(
+                        title = "Auto pre-render on edits",
+                        subtitle = "Automatically rebuild proxy cache after timeline changes",
+                        checked = appSettings.autoPreRenderEnabled,
+                        enabled = true,
+                        testTag = "settings_auto_prerender_switch",
+                        onCheckedChange = { coordinator.setAutoPreRenderEnabled(it) },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SettingsSwitchRow(
+                        title = "Include raw clips (fix 4K lag)",
+                        subtitle = "Also proxy-cache unmodified clips for silky scrubbing",
+                        checked = appSettings.preRenderAllClipsEnabled,
+                        enabled = true,
+                        testTag = "settings_prerender_all_clips_switch",
+                        onCheckedChange = { coordinator.setPreRenderAllClipsEnabled(it) },
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ObsidianSurfaceHigh)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Bolt,
+                                contentDescription = null,
+                                tint = StudioAmber,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Proxy cache size",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White,
+                            )
+                        }
+                        Text(
+                            text = preRenderProgress.formattedCacheSize(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CyberCyan,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch { ProxyEffectPreviewCache.clearDiskCache(context) }
+                        },
+                        enabled = !preRenderProgress.isRendering,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_clear_prerender_cache_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteSweep,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Clear Pre-render Cache")
+                    }
+                }
+            }
+
+            // Section Header: AI RUNTIME EFFECT EXTENSIONS
+            item {
+                Text(
+                    text = "AI RUNTIME EFFECT EXTENSIONS",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ElectricViolet,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            item {
+                SettingsCard(
+                    title = "Installed Extensions (${installedExtensions.size})",
+                    subtitle = "Validated GPU shaders & composite recipes saved locally (no executable code)",
+                ) {
+                    if (installedExtensions.isEmpty()) {
+                        Text(
+                            text = "No AI extensions installed yet. Open the floating LUNA Assistant and tap \"AI Read XML\" to interpret an XML preset and automatically extend LUNA for unsupported effects.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            installedExtensions.forEach { ext ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(ObsidianSurfaceHigh)
+                                        .border(1.dp, OutlineSubtle, RoundedCornerShape(12.dp))
+                                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Extension,
+                                        contentDescription = null,
+                                        tint = ElectricViolet,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = ext.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${ext.mode.label} • ${ext.matchedXmlIds.take(3).joinToString(", ").ifBlank { ext.shaderKey() }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CyberCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            LunaDynamicEffectRegistry.removeExtension(ext.id)
+                                            ProxyEffectPreviewCache.invalidateAll()
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_delete_ext_${ext.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteOutline,
+                                            contentDescription = "Delete ${ext.name}",
+                                            tint = StudioAmber,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -773,6 +1106,18 @@ fun LunaSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showOpenRouterPicker) {
+        OpenRouterModelPickerSheet(
+            selectedModelId = appSettings.selectedOpenRouterModelId,
+            onSelectModel = { modelId ->
+                coordinator.setSelectedOpenRouterModel(modelId)
+                openRouterResultText = null
+                showOpenRouterPicker = false
+            },
+            onDismiss = { showOpenRouterPicker = false },
+        )
     }
 }
 

@@ -103,6 +103,7 @@ data class LunaShaderParams(
     val ccTracks: List<CcTrackItem> = emptyList(),
     val fallbackCcPreset: CcPreset = CcPreset(),
     val fallbackCcIntensity: Float = 1f,
+    val previewSpeedFactor: Float = 1f,
 )
 
 @UnstableApi
@@ -246,8 +247,10 @@ private class LunaShaderProgram(
             return
         }
         val params = paramsProvider()
-        val timeMs = (presentationTimeUs / 1_000L).coerceAtLeast(0L)
-        val tSec = (presentationTimeUs / 1_000_000.0f)
+        val speedScale = params.previewSpeedFactor.coerceIn(0.1f, 20f).toDouble()
+        val effectiveTimeUs = (presentationTimeUs.toDouble() / speedScale).toLong().coerceAtLeast(0L)
+        val timeMs = (effectiveTimeUs / 1_000L).coerceAtLeast(0L)
+        val tSec = (effectiveTimeUs / 1_000_000.0).toFloat()
 
         val evaluated = KeyframeEvaluator.evaluate(
             keyframes = params.keyframes,

@@ -36,6 +36,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GraphicEq
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -148,9 +151,12 @@ import com.example.data.model.computeTrackSpans
 import com.example.data.model.findActiveSpanIndex
 import com.example.data.model.findPreviewSpanIndex
 import com.example.data.model.isTimelineItemActiveAt
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.video.ExportConfig
 import com.example.domain.video.ExportUiState
+import com.example.domain.video.LunaDynamicEffectRegistry
 import com.example.domain.video.LunaShaderParams
+import com.example.domain.video.PreRenderProgressState
 import com.example.domain.video.TimesliceCompositor
 import com.example.domain.video.TimeslicePreviewFramePool
 import com.example.domain.video.UiState
@@ -165,6 +171,7 @@ import com.example.ui.theme.ObsidianSurfaceContainer
 import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.ObsidianSurfaceLow
 import com.example.ui.theme.OutlineSubtle
+import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.lunaFontFamilyFor
 import kotlinx.coroutines.Dispatchers
@@ -388,6 +395,15 @@ fun StudioScreen(
     onReportPreviewFrameDrop: () -> Unit = {},
     onRecoverPreviewQuality: () -> Unit = {},
     onScheduleProxyCacheRefresh: () -> Unit = {},
+    preRenderProgress: PreRenderProgressState = PreRenderProgressState(),
+    autoPreRenderEnabled: Boolean = false,
+    preRenderAllClipsEnabled: Boolean = false,
+    onToggleAutoPreRender: (Boolean) -> Unit = {},
+    onTogglePreRenderAllClips: (Boolean) -> Unit = {},
+    onStartPreRenderSelected: () -> Unit = {},
+    onCancelPreRender: () -> Unit = {},
+    onClearPreRenderCache: () -> Unit = {},
+    onRefreshPreRenderStats: () -> Unit = {},
     selectedCcTrackId: String? = null,
     onSelectCcTrack: (String?) -> Unit = {},
     onToggleCcTrackEnabled: (String) -> Unit = {},
@@ -482,6 +498,7 @@ fun StudioScreen(
     var showThreeDotMenu by remember { mutableStateOf(false) }
     var showCompositionSettings by remember { mutableStateOf(false) }
     var showPreviewQualityMenu by remember { mutableStateOf(false) }
+    var showPreRenderSheet by remember { mutableStateOf(false) }
     var inspectedCcTrackId by remember { mutableStateOf<String?>(null) }
     var selectedNodeKey by remember { mutableStateOf("video") }
     var isPlaying by remember { mutableStateOf(false) }
@@ -521,9 +538,15 @@ fun StudioScreen(
         }
     }
 
-    LaunchedEffect(snapshot, selectedVideo?.uri, bypassEffects, proxyHeight, proxyFps) {
+    LaunchedEffect(snapshot, selectedVideo?.uri, bypassEffects, proxyHeight, proxyFps, autoPreRenderEnabled, preRenderAllClipsEnabled) {
         if (hasAnyVideoMedia) {
             onScheduleProxyCacheRefresh()
+        }
+    }
+
+    LaunchedEffect(showPreRenderSheet) {
+        if (showPreRenderSheet) {
+            onRefreshPreRenderStats()
         }
     }
 
@@ -543,8 +566,9 @@ fun StudioScreen(
         selectedTextId != null ||
         selectedAudioId != null ||
         selectedCcTrackId != null
-    BackHandler(enabled = inspectedCcTrackId != null || showLayoutSwitcher || showThreeDotMenu || showCompositionSettings || activeSheet != ActiveEditorSheet.NONE || hasAnySelection) {
+    BackHandler(enabled = showPreRenderSheet || inspectedCcTrackId != null || showLayoutSwitcher || showThreeDotMenu || showCompositionSettings || activeSheet != ActiveEditorSheet.NONE || hasAnySelection) {
         when {
+            showPreRenderSheet -> showPreRenderSheet = false
             inspectedCcTrackId != null -> inspectedCcTrackId = null
             showCompositionSettings -> showCompositionSettings = false
             showThreeDotMenu -> showThreeDotMenu = false
@@ -793,9 +817,13 @@ fun StudioScreen(
         exoPlayer.playWhenReady = wasPlaying && findActiveSpanIndex(v1Spans, curLiveMs) >= 0
     }
 
+    val installedExtensions by LunaDynamicEffectRegistry.extensions.collectAsStateWithLifecycle()
+    val installedExtSignature = remember(installedExtensions) {
+        installedExtensions.joinToString(",") { "${it.id}:${it.contentHash()}" }
+    }
     val isPreviewClipBakedProxy = !bypassEffects && cachedProxyUris.containsKey(previewClip.id)
-    val activeChainSignature = remember(previewEffectLayers) {
-        previewEffectLayers.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" }
+    val activeChainSignature = remember(previewEffectLayers, installedExtSignature) {
+        previewEffectLayers.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" } + "|$installedExtSignature"
     }
     // Attach GPU Effects pipeline once per structural chain/LUT/proxy configuration
     LaunchedEffect(
@@ -880,6 +908,8 @@ fun StudioScreen(
         previewClip.opacity,
         previewClip.keyframes,
         previewClip.speed,
+        previewClip.isReversed,
+        previewClip.reversedUriString,
         v1Spans,
     ) {
         if (selectedVideo != null && !isPlaying && !isScrubbingRef.get()) {
@@ -1627,64 +1657,141 @@ fun StudioScreen(
                 }
             }
 
-            // Top-left Preview Quality: Auto / Low / High pill
-            Box(
+            // Top-left Preview Quality + Pre-render performance cluster
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(10.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Surface(
-                    color = ObsidianBackground.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50))
-                        .clickable { showPreviewQualityMenu = true }
-                        .testTag("preview_quality_badge"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { showPreviewQualityMenu = true }
+                            .testTag("preview_quality_badge"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        val badgeLabel = "Preview: ${proxyHeight}p"
-                        Text(
-                            text = badgeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (autoDroppedTo360p) LunaMint else Color.White,
-                        )
-                        if (isProxyCaching) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(CyberCyan),
+                        Surface(
+                            color = ObsidianBackground.copy(alpha = 0.78f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(50)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = "Preview: ${proxyHeight}p",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (autoDroppedTo360p) LunaMint else Color.White,
+                                )
+                                if (isProxyCaching) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(CyberCyan),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showPreviewQualityMenu,
+                        onDismissRequest = { showPreviewQualityMenu = false },
+                        modifier = Modifier.background(ObsidianSurfaceHigh),
+                    ) {
+                        PreviewQuality.entries.forEach { q ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = when (q) {
+                                            PreviewQuality.AUTO -> "Auto (540p / 30fps)"
+                                            PreviewQuality.LOW -> "Low (360p / 24fps)"
+                                            PreviewQuality.HIGH -> "High (720p / 30fps)"
+                                        },
+                                        color = if (q == previewQuality) CyberCyan else Color.White,
+                                    )
+                                },
+                                onClick = {
+                                    showPreviewQualityMenu = false
+                                    onChangePreviewQuality(q)
+                                },
+                                modifier = Modifier.testTag("preview_quality_option_${q.name.lowercase()}"),
                             )
                         }
                     }
                 }
-                DropdownMenu(
-                    expanded = showPreviewQualityMenu,
-                    onDismissRequest = { showPreviewQualityMenu = false },
-                    modifier = Modifier.background(ObsidianSurfaceHigh),
+
+                val isRenderingProxy = preRenderProgress.isRendering || isProxyCaching
+                val isCachedProxy = !isRenderingProxy && preRenderProgress.isFullyCached()
+                val preRenderBorder = when {
+                    isRenderingProxy -> CyberCyan.copy(alpha = 0.8f)
+                    isCachedProxy -> LunaMint.copy(alpha = 0.72f)
+                    else -> StudioAmber.copy(alpha = 0.62f)
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showPreRenderSheet = true }
+                        .testTag("studio_prerender_pill"),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    PreviewQuality.entries.forEach { q ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = when (q) {
-                                        PreviewQuality.AUTO -> "Auto (540p / 30fps)"
-                                        PreviewQuality.LOW -> "Low (360p / 24fps)"
-                                        PreviewQuality.HIGH -> "High (720p / 30fps)"
-                                    },
-                                    color = if (q == previewQuality) CyberCyan else Color.White,
-                                )
-                            },
-                            onClick = {
-                                showPreviewQualityMenu = false
-                                onChangePreviewQuality(q)
-                            },
-                            modifier = Modifier.testTag("preview_quality_option_${q.name.lowercase()}"),
-                        )
+                    Surface(
+                        color = ObsidianBackground.copy(alpha = 0.82f),
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.border(1.dp, preRenderBorder, RoundedCornerShape(50)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            when {
+                                isRenderingProxy -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(11.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = CyberCyan,
+                                    )
+                                    Text(
+                                        text = "${preRenderProgress.overallPercent}%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = CyberCyan,
+                                    )
+                                }
+                                isCachedProxy -> {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Pre-render cache ready",
+                                        tint = LunaMint,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "Cached",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = LunaMint,
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bolt,
+                                        contentDescription = "Pre-render timeline to reduce lag",
+                                        tint = StudioAmber,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "Pre-render",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2201,7 +2308,7 @@ fun StudioScreen(
         onSwitchEditorLayout = onSwitchEditorLayout,
         onShareProjectZip = onShareProjectZip,
         onResetExportState = onResetExportState,
-        onPreRenderPreview = onPreRenderPreview,
+        onPreRenderPreview = { showPreRenderSheet = true },
         previewQuality = previewQuality,
         onChangePreviewQuality = onChangePreviewQuality,
         onFlipSelectedHorizontal = onFlipSelectedHorizontal,
@@ -2215,6 +2322,26 @@ fun StudioScreen(
         onCancelExport = onCancelExport,
         onSaveCopyAs = onSaveCopyAs,
     )
+
+    if (showPreRenderSheet) {
+        PreRenderModalSheet(
+            progress = preRenderProgress,
+            totalClips = snapshot.clips.count { !it.effectiveUriString().isNullOrBlank() || selectedVideo != null },
+            cachedClipsCount = cachedProxyUris.size,
+            hasSelectedClip = selectedClipId != null || hasAnyVideoMedia,
+            previewQuality = previewQuality,
+            autoPreRenderEnabled = autoPreRenderEnabled,
+            preRenderAllClipsEnabled = preRenderAllClipsEnabled,
+            onChangePreviewQuality = onChangePreviewQuality,
+            onToggleAutoPreRender = onToggleAutoPreRender,
+            onTogglePreRenderAllClips = onTogglePreRenderAllClips,
+            onStartPreRenderAll = onPreRenderPreview,
+            onStartPreRenderSelected = onStartPreRenderSelected,
+            onCancelPreRender = onCancelPreRender,
+            onClearCache = onClearPreRenderCache,
+            onDismiss = { showPreRenderSheet = false },
+        )
+    }
     } // end root Box
 }
 
@@ -3182,6 +3309,7 @@ private fun V1ShaderParamsSync(
             timelineOffsetMs = currentTimelineOffsetMs,
             ccEnabled = snapshot.ccEnabled,
             ccTracks = snapshot.ccTracks,
+            previewSpeedFactor = activeClip.speed.effectiveSpeedMultiplier(),
         )
     }
 }

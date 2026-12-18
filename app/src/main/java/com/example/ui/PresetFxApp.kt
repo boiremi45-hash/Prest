@@ -171,6 +171,9 @@ fun LunaApp() {
     val enhancerFeedback by enhancerCoordinator.statusFeedback.collectAsStateWithLifecycle()
     val enhancerSavedProjects by enhancerCoordinator.savedProjects.collectAsStateWithLifecycle()
     val enhancerAppSettings by enhancerCoordinator.appSettings.collectAsStateWithLifecycle()
+    LaunchedEffect(context) {
+        com.example.domain.video.LunaDynamicEffectRegistry.init(context)
+    }
     var showOpeningSplash by remember {
         mutableStateOf(enhancerCoordinator.consumeOpeningSplashForThisLaunch())
     }
@@ -481,6 +484,10 @@ fun LunaApp() {
                                     navigateTop(HomeRoute)
                                 }
                             },
+                            autoPreRenderEnabled = enhancerAppSettings.autoPreRenderEnabled,
+                            preRenderAllClipsEnabled = enhancerAppSettings.preRenderAllClipsEnabled,
+                            onToggleAutoPreRender = enhancerCoordinator::setAutoPreRenderEnabled,
+                            onTogglePreRenderAllClips = enhancerCoordinator::setPreRenderAllClipsEnabled,
                         )
                     }
 
@@ -784,6 +791,10 @@ private fun EditorRouteHost(
     onShareCcXml: (CcPreset) -> Unit,
     onSaveCopyAs: (ExportRecord) -> Unit,
     onNavigateBackHome: () -> Unit,
+    autoPreRenderEnabled: Boolean = false,
+    preRenderAllClipsEnabled: Boolean = false,
+    onToggleAutoPreRender: (Boolean) -> Unit = {},
+    onTogglePreRenderAllClips: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val bindings = remember(viewModel) { EditorViewModelBindings(viewModel) }
@@ -824,6 +835,7 @@ private fun EditorRouteHost(
     val autoDroppedTo360p by viewModel.autoDroppedTo360p.collectAsStateWithLifecycle()
     val cachedProxyUris by viewModel.cachedProxyUris.collectAsStateWithLifecycle()
     val isProxyCaching by viewModel.isProxyCaching.collectAsStateWithLifecycle()
+    val preRenderProgress by viewModel.preRenderProgress.collectAsStateWithLifecycle()
 
     var pendingVideoTargetTrack by remember { mutableIntStateOf(0) }
     var pendingAudioTargetTrack by remember { mutableIntStateOf(0) }
@@ -1094,7 +1106,13 @@ private fun EditorRouteHost(
         onApplyCanvasFitToSelected = bindings.onApplyCanvasFitToSelected,
         onToggleClippingMaskSelected = bindings.onToggleClippingMaskSelected,
         onToggleMagneticSnapping = bindings.onToggleMagneticSnapping,
-        onPreRenderPreview = { viewModel.preRenderPreviewCache(context) },
+        onPreRenderPreview = {
+            viewModel.preRenderPreviewCache(
+                context = context,
+                includeAllClips = preRenderAllClipsEnabled,
+                onlySelectedClip = false,
+            )
+        },
         onShareProjectZip = {
             val safeName = projectTitle.ifBlank { "LUNA_Project" }
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -1108,7 +1126,28 @@ private fun EditorRouteHost(
         onChangePreviewQuality = bindings.onSetPreviewQuality,
         onReportPreviewFrameDrop = bindings.onReportPreviewFrameDrop,
         onRecoverPreviewQuality = bindings.onRecoverPreviewQuality,
-        onScheduleProxyCacheRefresh = { viewModel.scheduleProxyCacheRefresh(context) },
+        onScheduleProxyCacheRefresh = {
+            viewModel.scheduleProxyCacheRefresh(
+                context = context,
+                autoEnabled = autoPreRenderEnabled,
+                includeAllClips = preRenderAllClipsEnabled,
+            )
+        },
+        preRenderProgress = preRenderProgress,
+        autoPreRenderEnabled = autoPreRenderEnabled,
+        preRenderAllClipsEnabled = preRenderAllClipsEnabled,
+        onToggleAutoPreRender = onToggleAutoPreRender,
+        onTogglePreRenderAllClips = onTogglePreRenderAllClips,
+        onStartPreRenderSelected = {
+            viewModel.preRenderPreviewCache(
+                context = context,
+                includeAllClips = true,
+                onlySelectedClip = true,
+            )
+        },
+        onCancelPreRender = { viewModel.cancelPreRender() },
+        onClearPreRenderCache = { viewModel.clearPreRenderCache(context) },
+        onRefreshPreRenderStats = { viewModel.refreshPreRenderStats(context) },
         selectedCcTrackId = selectedCcTrackId,
         onSelectCcTrack = bindings.onSelectCcTrack,
         onToggleCcTrackEnabled = bindings.onToggleCcTrackEnabled,

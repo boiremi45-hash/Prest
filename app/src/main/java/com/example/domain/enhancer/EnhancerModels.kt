@@ -196,6 +196,9 @@ data class EnhancerAppSettings(
     val animatedBackgroundEnabled: Boolean = true,
     val reduceMotionEnabled: Boolean = false,
     val showOpeningAnimation: Boolean = true,
+    val selectedOpenRouterModelId: String = "openrouter/free",
+    val autoPreRenderEnabled: Boolean = false,
+    val preRenderAllClipsEnabled: Boolean = false,
 ) {
     fun shouldPlayAnimatedChristmasVideo(): Boolean =
         christmasThemeEnabled && animatedBackgroundEnabled && !reduceMotionEnabled

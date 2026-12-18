@@ -71,6 +71,16 @@ class VideoExportManager(private val context: Context) {
         exportCancelled = false
         ExportEffectWarningTracker.reset()
 
+        val enforcedConfig = if (config.isPreviewTest) {
+            config.copy(codec = ExportCodec.H264)
+        } else {
+            config.copy(
+                resolution = ExportResolution.FHD_1080P,
+                frameRate = 60,
+                codec = ExportCodec.H264,
+            )
+        }
+
         val visibleClips = snapshot.clips.filter { !snapshot.isVideoTrackHidden(it.trackIndex) }
         val activeVisibleClips = visibleClips.ifEmpty { snapshot.clips }
         val timesliceTargets = activeVisibleClips.filter { it.timeslice.isNodeModeActive() }
@@ -81,7 +91,7 @@ class VideoExportManager(private val context: Context) {
             .sorted()
         val needsMultiTrackComposite = distinctTracks.size > 1
         val needsPerClipCcPrebake = needsMultiTrackComposite && snapshot.ccEnabled &&
-            activeVisibleClips.any { it.ccPreset != null && it.ccPreset.hasAnyVisualEffect() }
+            activeVisibleClips.any { snapshot.effectiveCcFor(it)?.hasAnyVisualEffect() == true }
 
         if (timesliceTargets.isEmpty() && !needsMultiTrackComposite) {
             launchTransformerComposition(
@@ -89,7 +99,7 @@ class VideoExportManager(private val context: Context) {
                 snapshot = snapshot,
                 compositedVideoClip = null,
                 audioSourceClips = activeVisibleClips,
-                config = config,
+                config = enforcedConfig,
                 progressMin = 0,
                 onProgress = onProgress,
                 onSuccess = onSuccess,
@@ -119,8 +129,8 @@ class VideoExportManager(private val context: Context) {
                             trimStartMs = effStart,
                             trimEndMs = effEnd,
                             targetWidth = clip.width,
-                            targetHeight = config.resolution.targetHeight ?: clip.height.takeIf { it > 0 } ?: 1080,
-                            targetFps = config.frameRate,
+                            targetHeight = enforcedConfig.resolution.targetHeight ?: clip.height.takeIf { it > 0 } ?: 1080,
+                            targetFps = enforcedConfig.frameRate,
                             settings = clip.timeslice,
                             isCancelled = { exportCancelled },
                             onProgress = { clipPct ->
@@ -150,7 +160,7 @@ class VideoExportManager(private val context: Context) {
                             snapshot = snapshot,
                             cc = perClipCc,
                             ccIntensity = snapshot.effectiveCcIntensityFor(nextClip),
-                            config = config,
+                            config = enforcedConfig,
                         )
                         if (bakedUri != null) {
                             nextClip = nextClip.copy(
@@ -179,7 +189,7 @@ class VideoExportManager(private val context: Context) {
                 var compositedClip: VideoClipSegment? = null
                 if (updatedDistinctTracks.size > 1) {
                     val basePct = if (totalTs > 0) 25 else 0
-                    val mtHeight = config.resolution.targetHeight ?: updatedVisible.firstOrNull()?.height?.takeIf { it > 0 } ?: 1080
+                    val mtHeight = enforcedConfig.resolution.targetHeight ?: updatedVisible.firstOrNull()?.height?.takeIf { it > 0 } ?: 1080
                     val compRes = MultiTrackExportRenderer.compositeVideoTracksBlocking(
                         context = context,
                         sourceVideoUri = sourceVideoUri,
@@ -187,8 +197,8 @@ class VideoExportManager(private val context: Context) {
                         aspectPreset = aspectPreset,
                         canvasFitMode = canvasFitMode,
                         targetHeight = mtHeight,
-                        targetFps = config.frameRate,
-                        maxDurationMs = config.maxDurationMs,
+                        targetFps = enforcedConfig.frameRate,
+                        maxDurationMs = enforcedConfig.maxDurationMs,
                         isCancelled = { exportCancelled },
                         onProgress = { mtPct ->
                             val mapped = basePct + ((mtPct / 100f) * (65 - basePct)).toInt()
@@ -221,7 +231,7 @@ class VideoExportManager(private val context: Context) {
                         snapshot = updatedSnapshot,
                         compositedVideoClip = compositedClip,
                         audioSourceClips = updatedVisible,
-                        config = config,
+                        config = enforcedConfig,
                         progressMin = currentProgressMax,
                         onProgress = onProgress,
                         onSuccess = onSuccess,
@@ -507,6 +517,7 @@ class VideoExportManager(private val context: Context) {
                         preset = activePreset,
                         config = config,
                         exportResult = exportResult,
+                        expectedDurationMs = totalVideoDurationMs,
                         onSuccess = onSuccess,
                         onError = onError,
                         onWarning = onWarning,
@@ -625,6 +636,7 @@ class VideoExportManager(private val context: Context) {
             includeOverlaysAndTexts = false,
             ccTracks = if (snapshot.ccEnabled) snapshot.ccTracks else emptyList(),
             ccEnabled = snapshot.ccEnabled,
+            previewSpeedFactor = clip.speed.effectiveSpeedMultiplier(),
         )
         val editedItem = EditedMediaItem.Builder(mediaBuilder.build())
             .setRemoveAudio(true)
@@ -675,6 +687,7 @@ class VideoExportManager(private val context: Context) {
         preset: CcPreset,
         config: ExportConfig,
         exportResult: ExportResult,
+        expectedDurationMs: Long,
         onSuccess: (ExportRecord, String) -> Unit,
         onError: (String) -> Unit,
         onWarning: (String) -> Unit = {},
@@ -682,7 +695,20 @@ class VideoExportManager(private val context: Context) {
         Thread {
             try {
                 val sizeBytes = tempFile.length()
-                val durationMs = exportResult.approximateDurationMs.coerceAtLeast(0L)
+                val probedMs = probeEncodedMp4DurationMs(tempFile)
+                val rawDurationMs = if (probedMs > 0L) probedMs else exportResult.approximateDurationMs.coerceAtLeast(0L)
+                val durationCheck = validateExportDuration(
+                    expectedDurationMs = expectedDurationMs,
+                    actualDurationMs = rawDurationMs,
+                    isPreviewTest = config.isPreviewTest,
+                )
+                val durationMs = durationCheck.getOrElse { err ->
+                    tempFile.delete()
+                    mainHandler.post {
+                        onError(err.message ?: "Exported video duration check failed.")
+                    }
+                    return@Thread
+                }
                 if (config.isPreviewTest) {
                     val record = ExportRecord(
                         presetId = preset.id.ifBlank { "luna_preview_test" },
@@ -776,6 +802,74 @@ class VideoExportManager(private val context: Context) {
 
     companion object {
         private const val TAG = "VideoExportManager"
+
+        fun validateExportDuration(
+            expectedDurationMs: Long,
+            actualDurationMs: Long,
+            isPreviewTest: Boolean = false,
+        ): Result<Long> {
+            if (actualDurationMs <= 0L) {
+                return Result.failure(
+                    IllegalStateException("Export failed: rendered MP4 has invalid 0ms duration.")
+                )
+            }
+            if (expectedDurationMs <= 0L) {
+                return Result.success(actualDurationMs)
+            }
+            if (isPreviewTest) {
+                return if (actualDurationMs < 200L) {
+                    Result.failure(
+                        IllegalStateException(
+                            "Preview export too short (${actualDurationMs}ms vs expected ${expectedDurationMs}ms)."
+                        )
+                    )
+                } else {
+                    Result.success(actualDurationMs)
+                }
+            }
+            val toleranceMs = maxOf(500L, (expectedDurationMs * 0.15).toLong())
+            val deltaMs = abs(actualDurationMs - expectedDurationMs)
+            return if (deltaMs > toleranceMs) {
+                Result.failure(
+                    IllegalStateException(
+                        "Export duration mismatch: got ${actualDurationMs}ms, expected ~${expectedDurationMs}ms."
+                    )
+                )
+            } else {
+                Result.success(actualDurationMs)
+            }
+        }
+
+        private fun probeEncodedMp4DurationMs(file: File): Long {
+            if (!file.exists() || file.length() <= 0L) return 0L
+            val retriever = MediaMetadataRetriever()
+            var durationMs = 0L
+            try {
+                retriever.setDataSource(file.absolutePath)
+                durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+            } catch (_: Exception) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+            if (durationMs > 0L) return durationMs
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(file.absolutePath)
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("video/") && fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        val us = fmt.getLong(MediaFormat.KEY_DURATION)
+                        if (us > 0L) durationMs = maxOf(durationMs, us / 1_000L)
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { extractor.release() }
+            }
+            return durationMs
+        }
 
         fun clampSpansToMaxDuration(
             spans: List<com.example.data.model.ClipTimelineSpan>,

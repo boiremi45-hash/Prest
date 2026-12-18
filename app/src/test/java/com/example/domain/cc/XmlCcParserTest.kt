@@ -264,4 +264,144 @@ class XmlCcParserTest {
         // CopyBackground pass-through must NOT trigger unsupported warning
         assertTrue(parsed.unsupportedEffects.none { it.contains("copybackground", ignoreCase = true) })
     }
+
+    @Test
+    fun parsesAlightMotionProjectWithBezierHoldColorParamsTransformAnchorAndSpeed() {
+        val amXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <project title="AM Football Shake CC" width="1080" height="1920" duration="2.5">
+              <layers>
+                <layer type="video" name="Ronaldo Clip" start="0.0" end="2.5">
+                  <effects>
+                    <effect type="Color Adjust">
+                      <param name="Saturation">
+                        <keyframe time="0.0" value="1.0" interpolation="1">
+                          <bezier x1="0.42" y1="0.0" x2="0.58" y2="1.0" />
+                        </keyframe>
+                        <keyframe time="1.5" value="1.4" interpolation="bezier">
+                          <bezier x1="0.25" y1="0.1" x2="0.25" y2="1.0" />
+                        </keyframe>
+                      </param>
+                      <param name="Exposure / Brightness" value="0.24" />
+                      <param name="Contrast" value="0.18" />
+                      <param name="Vibrance" value="0.32" />
+                      <param name="Temperature" value="-0.12" />
+                      <param name="Hue Shift" value="15.0" />
+                      <param name="Vignette" value="0.35" />
+                    </effect>
+                    <effect type="Glow / Bloom">
+                      <param name="Intensity">
+                        <keyframe time="0.0" value="0.2" interpolation="2" />
+                        <keyframe time="1.0" value="0.8" interpolation="hold" />
+                      </param>
+                    </effect>
+                    <effect type="UnknownCustomWarp99">
+                      <param name="Strength" value="0.9" />
+                    </effect>
+                  </effects>
+                  <transform>
+                    <anchor x="108" y="-96" />
+                    <position>
+                      <keyframe time="0.0" value="0,0" interpolation="bezier" />
+                      <keyframe time="0.05" value="54,-38" interpolation="linear" />
+                      <keyframe time="0.10" value="-40,26" interpolation="linear" />
+                      <keyframe time="0.20" value="0,0" interpolation="linear" />
+                    </position>
+                    <scale>
+                      <keyframe time="0.0" value="1.0" interpolation="linear" />
+                      <keyframe time="1.0" value="1.35" interpolation="bezier">
+                        <bezier x1="0.4" y1="0.0" x2="0.2" y2="1.0" />
+                      </keyframe>
+                    </scale>
+                    <rotation>
+                      <keyframe time="0.0" value="0" interpolation="linear" />
+                      <keyframe time="0.5" value="8.5" interpolation="linear" />
+                    </rotation>
+                  </transform>
+                  <time-remapping>
+                    <keyframe time="0.0" value="1.0" />
+                    <keyframe time="1.25" value="2.2" />
+                    <keyframe time="2.5" value="0.5" />
+                  </time-remapping>
+                </layer>
+              </layers>
+            </project>
+        """.trimIndent()
+
+        val result = XmlCcParser.parseAlightMotionDocument("am_football.am", amXml)
+        assertNotNull(result)
+        val parsed = result!!.preset
+
+        assertTrue(result.hasAnyValidEdits)
+        assertEquals(2_500L, result.durationMs)
+        assertTrue(result.skippedEffects.any { it.contains("UnknownCustomWarp99") })
+        assertTrue(parsed.unsupportedEffects.any { it.startsWith("Skipped:") && it.contains("UnknownCustomWarp99") })
+
+        // Mapped color params
+        assertTrue(parsed.exposure > 0.20)
+        assertTrue(parsed.contrast > 0.14)
+        assertEquals(-0.12, parsed.temperature, 0.02)
+        assertEquals(15.0, parsed.hueShift, 0.5)
+        assertEquals(0.35, parsed.vignetteIntensity, 0.03)
+
+        // Exact transform keyframes preserved directly without synthetic sine shake
+        assertEquals(0.0, parsed.shakeIntensity, 0.0001)
+        val decodedTransform = com.example.data.model.PresetKeyframeStretchHelper.decode(parsed.keyframesJson)
+        assertEquals(6, decodedTransform.size)
+        assertEquals(50L, decodedTransform[1].timeMs)
+        assertEquals(0L, decodedTransform[0].timeMs)
+        assertEquals(500L, decodedTransform[4].timeMs)
+        assertEquals(1_000L, decodedTransform[5].timeMs)
+
+        // Bezier missing fallback does not crash, explicit bezier & hold preserved in CC layers
+        val layers = parsed.decodeLayers()
+        assertEquals(1, layers.size)
+        val colorFx = layers[0].effects.firstOrNull { it.keyframes.containsKey("saturation") }
+        assertNotNull(colorFx)
+        assertEquals(0.32f, colorFx!!.scalarValues["vibrance"] ?: 0f, 0.02f)
+        val satKfs = colorFx.keyframes["saturation"]
+        assertNotNull(satKfs)
+        assertEquals(2, satKfs!!.size)
+        assertEquals(1_500L, satKfs[1].timeMs)
+        assertEquals("bezier", satKfs[1].easing)
+        assertNotNull(satKfs[1].bezier)
+
+        // Hold keyframe evaluation on glow & vibrance mapping
+        val track = com.example.data.model.CcTrackItem(
+            id = "am_cc",
+            name = parsed.name,
+            startMs = 0L,
+            endMs = 2_500L,
+            intensity = 1.0f,
+            layers = layers,
+            presetSnapshot = parsed,
+        )
+        val beforeHold = CcLayerEvaluator.evaluateTracks(listOf(track), null, 1f, 900L)
+        val atHold = CcLayerEvaluator.evaluateTracks(listOf(track), null, 1f, 1_000L)
+        assertEquals(0.2f, beforeHold.glow, 0.02f)
+        assertEquals(0.8f, atHold.glow, 0.02f)
+        assertTrue(beforeHold.vibrance > 0.25f)
+
+        // Speed keyframes & anchor parsed
+        assertEquals(3, result.speedKeyframes.size)
+        assertNotNull(result.anchor)
+    }
+
+    @Test
+    fun rejectsEmptyAlightMotionDocumentGracefully() {
+        val emptyAm = """
+            <project title="Empty AM" duration="1.0">
+              <layers>
+                <layer type="video" />
+              </layers>
+            </project>
+        """.trimIndent()
+
+        val result = XmlCcParser.parseAlightMotionDocument("empty.am", emptyAm)
+        assertNotNull(result)
+        assertEquals(false, result!!.hasAnyValidEdits)
+        assertEquals(0, result.effectCount)
+        assertEquals(0, result.keyframeCount)
+    }
 }
+

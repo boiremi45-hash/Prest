@@ -5,6 +5,7 @@ import com.example.data.model.CcLayerEffectSpec
 import com.example.data.model.CcLayerSpec
 import com.example.data.model.CcPreset
 import com.example.data.model.CcTrackItem
+import com.example.data.model.CubicBezierPoints
 import com.example.data.model.HslBandValue
 import com.example.data.model.HslColorBand
 import com.example.data.model.RgbCurvesSpec
@@ -58,12 +59,13 @@ object CcLayerEvaluator {
             var acc = Acc()
             for (track in activeTracks) {
                 val trackDur = (track.endMs - track.startMs).coerceAtLeast(1L).toFloat()
-                val progress01 = ((timelineMs - track.startMs).toFloat() / trackDur).coerceIn(0f, 1f)
+                val localTimelineMs = (timelineMs - track.startMs).coerceAtLeast(0L)
+                val progress01 = (localTimelineMs.toFloat() / trackDur).coerceIn(0f, 1f)
                 val layers = track.layers.ifEmpty { track.presetSnapshot.resolvedLayers() }
                 if (layers.isEmpty() && track.presetSnapshot.hasAnyVisualEffect()) {
                     accumulateScalarPreset(acc, track.presetSnapshot, track.intensity.coerceIn(0f, 1f))
                 } else {
-                    accumulateLayers(acc, layers, progress01, track.intensity.coerceIn(0f, 1f))
+                    accumulateLayers(acc, layers, progress01, track.intensity.coerceIn(0f, 1f), localTimelineMs)
                 }
             }
             return acc.toFrame()
@@ -75,7 +77,7 @@ object CcLayerEvaluator {
         val layers = preset.decodeLayers()
         if (layers.isNotEmpty()) {
             val acc = Acc()
-            accumulateLayers(acc, layers, progress01 = 0f, trackWeight = intensity)
+            accumulateLayers(acc, layers, progress01 = 0f, trackWeight = intensity, localTimelineMs = timelineMs)
             return acc.toFrame()
         }
         val acc = Acc()
@@ -212,6 +214,7 @@ object CcLayerEvaluator {
         layers: List<CcLayerSpec>,
         progress01: Float,
         trackWeight: Float,
+        localTimelineMs: Long? = null,
     ) {
         for (layer in layers) {
             if (!layer.isEnabled) continue
@@ -224,33 +227,33 @@ object CcLayerEvaluator {
             for (fx in layer.effects) {
                 if (!fx.enabled) continue
                 acc.touched = true
-                evalParam(fx, "exposure", localP01)?.let { acc.exposure += it * w }
-                evalParam(fx, "brightness", localP01)?.let { acc.brightness += it * w }
-                evalParam(fx, "contrast", localP01)?.let { acc.contrast += it * w }
-                evalParam(fx, "saturation", localP01)?.let { acc.saturation += it * w }
-                evalParam(fx, "hue_shift", localP01)?.let { acc.hueDeg += it * w }
-                evalParam(fx, "temperature", localP01)?.let { acc.temperature += it * w }
-                evalParam(fx, "tint", localP01)?.let { acc.tint += it * w }
-                evalParam(fx, "highlights", localP01)?.let { acc.highlights += it * w }
-                evalParam(fx, "shadows", localP01)?.let { acc.shadows += it * w }
-                evalParam(fx, "whites", localP01)?.let { acc.whites += it * w }
-                evalParam(fx, "blacks", localP01)?.let { acc.blacks += it * w }
-                evalParam(fx, "gamma", localP01)?.let { acc.gammaDelta += (it - 1.0f) * w }
-                evalParam(fx, "vibrance", localP01)?.let { acc.vibrance += it * w }
-                evalParam(fx, "sharpen", localP01)?.let { acc.sharpen += it * w }
-                evalParam(fx, "vignette", localP01)?.let { acc.vignette += it * w }
-                evalParam(fx, "glow", localP01)?.let { acc.glow += it * w }
-                evalParam(fx, "blur", localP01)?.let { acc.blur = maxOf(acc.blur, it * w) }
-                evalParam(fx, "grain", localP01)?.let { acc.grain += it * w }
-                evalParam(fx, "chromatic_aberration", localP01)?.let { acc.chromatic += it * w }
-                evalParam(fx, "shake", localP01)?.let { acc.shake = maxOf(acc.shake, it * w) }
-                evalParam(fx, "rotation", localP01)?.let { acc.rotationDeg += it * w }
+                evalParam(fx, "exposure", localP01, localTimelineMs)?.let { acc.exposure += it * w }
+                evalParam(fx, "brightness", localP01, localTimelineMs)?.let { acc.brightness += it * w }
+                evalParam(fx, "contrast", localP01, localTimelineMs)?.let { acc.contrast += it * w }
+                evalParam(fx, "saturation", localP01, localTimelineMs)?.let { acc.saturation += it * w }
+                evalParam(fx, "hue_shift", localP01, localTimelineMs)?.let { acc.hueDeg += it * w }
+                evalParam(fx, "temperature", localP01, localTimelineMs)?.let { acc.temperature += it * w }
+                evalParam(fx, "tint", localP01, localTimelineMs)?.let { acc.tint += it * w }
+                evalParam(fx, "highlights", localP01, localTimelineMs)?.let { acc.highlights += it * w }
+                evalParam(fx, "shadows", localP01, localTimelineMs)?.let { acc.shadows += it * w }
+                evalParam(fx, "whites", localP01, localTimelineMs)?.let { acc.whites += it * w }
+                evalParam(fx, "blacks", localP01, localTimelineMs)?.let { acc.blacks += it * w }
+                evalParam(fx, "gamma", localP01, localTimelineMs)?.let { acc.gammaDelta += (it - 1.0f) * w }
+                evalParam(fx, "vibrance", localP01, localTimelineMs)?.let { acc.vibrance += it * w }
+                evalParam(fx, "sharpen", localP01, localTimelineMs)?.let { acc.sharpen += it * w }
+                evalParam(fx, "vignette", localP01, localTimelineMs)?.let { acc.vignette += it * w }
+                evalParam(fx, "glow", localP01, localTimelineMs)?.let { acc.glow += it * w }
+                evalParam(fx, "blur", localP01, localTimelineMs)?.let { acc.blur = maxOf(acc.blur, it * w) }
+                evalParam(fx, "grain", localP01, localTimelineMs)?.let { acc.grain += it * w }
+                evalParam(fx, "chromatic_aberration", localP01, localTimelineMs)?.let { acc.chromatic += it * w }
+                evalParam(fx, "shake", localP01, localTimelineMs)?.let { acc.shake = maxOf(acc.shake, it * w) }
+                evalParam(fx, "rotation", localP01, localTimelineMs)?.let { acc.rotationDeg += it * w }
 
-                val gradAmt = evalParam(fx, "gradient", localP01)
+                val gradAmt = evalParam(fx, "gradient", localP01, localTimelineMs)
                 if (gradAmt != null && gradAmt > 0.005f) {
-                    val r = evalParam(fx, "grad_r", localP01) ?: 0.9f
-                    val g = evalParam(fx, "grad_g", localP01) ?: 0.55f
-                    val b = evalParam(fx, "grad_b", localP01) ?: 0.85f
+                    val r = evalParam(fx, "grad_r", localP01, localTimelineMs) ?: 0.9f
+                    val g = evalParam(fx, "grad_g", localP01, localTimelineMs) ?: 0.55f
+                    val b = evalParam(fx, "grad_b", localP01, localTimelineMs) ?: 0.85f
                     acc.gradientAmt = maxOf(acc.gradientAmt, gradAmt * w)
                     acc.gradR = r
                     acc.gradG = g
@@ -264,10 +267,11 @@ object CcLayerEvaluator {
         fx: CcLayerEffectSpec,
         key: String,
         progress01: Float,
+        localTimelineMs: Long? = null,
     ): Float? {
         val kfs = fx.keyframes[key]
         if (!kfs.isNullOrEmpty()) {
-            return interpolateKeyframes(kfs, progress01)
+            return interpolateKeyframes(kfs, progress01, localTimelineMs)
         }
         return fx.scalarValues[key]
     }
@@ -275,9 +279,31 @@ object CcLayerEvaluator {
     fun interpolateKeyframes(
         keyframes: List<CcEffectKeyframe>,
         progress01: Float,
+        localTimelineMs: Long? = null,
     ): Float {
         if (keyframes.isEmpty()) return 0f
         if (keyframes.size == 1) return keyframes.first().value
+        if (localTimelineMs != null && keyframes.all { it.timeMs != null }) {
+            val sorted = keyframes.sortedBy { it.timeMs!! }
+            val tMs = localTimelineMs.coerceAtLeast(0L)
+            if (tMs <= sorted.first().timeMs!!) return sorted.first().value
+            if (tMs >= sorted.last().timeMs!!) return sorted.last().value
+            for (i in 0 until sorted.lastIndex) {
+                val a = sorted[i]
+                val b = sorted[i + 1]
+                val aMs = a.timeMs!!
+                val bMs = b.timeMs!!
+                if (tMs in aMs..bMs) {
+                    val span = bMs - aMs
+                    if (span <= 0L) return b.value
+                    val rawU = ((tMs - aMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                    val u = applyEasing(rawU, a.easing, a.bezier)
+                    return a.value + (b.value - a.value) * u
+                }
+            }
+            return sorted.last().value
+        }
+
         val sorted = keyframes.sortedBy { it.time01 }
         val t = progress01.coerceIn(0f, 1f)
         if (t <= sorted.first().time01) return sorted.first().value
@@ -289,16 +315,17 @@ object CcLayerEvaluator {
                 val span = (b.time01 - a.time01)
                 if (span <= 0.00001f) return b.value
                 val rawU = ((t - a.time01) / span).coerceIn(0f, 1f)
-                val u = applyEasing(rawU, a.easing)
+                val u = applyEasing(rawU, a.easing, a.bezier)
                 return a.value + (b.value - a.value) * u
             }
         }
         return sorted.last().value
     }
 
-    private fun applyEasing(u: Float, easing: String): Float {
+    private fun applyEasing(u: Float, easing: String, bezier: CubicBezierPoints? = null): Float {
         return when (easing.lowercase(Locale.US).trim()) {
-            "step", "hold", "none" -> 0f
+            "step", "hold", "none", "2" -> 0f
+            "bezier", "1" -> bezier?.evaluate(u) ?: u // Fallback safely to linear when control points omitted
             "ease_in", "in", "quad_in" -> u * u
             "ease_out", "out", "quad_out" -> 1f - (1f - u) * (1f - u)
             "ease_in_out", "inout", "cubic" -> u * u * (3f - 2f * u)

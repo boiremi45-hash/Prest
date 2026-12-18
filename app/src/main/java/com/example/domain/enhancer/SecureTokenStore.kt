@@ -158,6 +158,9 @@ class SecureTokenStore(context: Context) {
             .putBoolean(KEY_ANIMATED_BG, updated.animatedBackgroundEnabled)
             .putBoolean(KEY_REDUCE_MOTION, updated.reduceMotionEnabled)
             .putBoolean(KEY_SHOW_OPENING_ANIMATION, updated.showOpeningAnimation)
+            .putString(KEY_OPENROUTER_MODEL, updated.selectedOpenRouterModelId.trim().ifBlank { "openrouter/free" })
+            .putBoolean(KEY_AUTO_PRERENDER, updated.autoPreRenderEnabled)
+            .putBoolean(KEY_PRERENDER_ALL_CLIPS, updated.preRenderAllClipsEnabled)
             .commit()
     }
 
@@ -212,6 +215,10 @@ class SecureTokenStore(context: Context) {
         val animatedBg = settingsPrefs.getBoolean(KEY_ANIMATED_BG, true)
         val reduceMotion = settingsPrefs.getBoolean(KEY_REDUCE_MOTION, false)
         val showOpening = settingsPrefs.getBoolean(KEY_SHOW_OPENING_ANIMATION, true)
+        val openRouterModel = settingsPrefs.getString(KEY_OPENROUTER_MODEL, "openrouter/free")
+            ?.trim()?.ifBlank { "openrouter/free" } ?: "openrouter/free"
+        val autoPreRender = settingsPrefs.getBoolean(KEY_AUTO_PRERENDER, false)
+        val preRenderAllClips = settingsPrefs.getBoolean(KEY_PRERENDER_ALL_CLIPS, false)
         return EnhancerAppSettings(
             mode = mode,
             spaceId = space,
@@ -220,6 +227,9 @@ class SecureTokenStore(context: Context) {
             animatedBackgroundEnabled = animatedBg,
             reduceMotionEnabled = reduceMotion,
             showOpeningAnimation = showOpening,
+            selectedOpenRouterModelId = openRouterModel,
+            autoPreRenderEnabled = autoPreRender,
+            preRenderAllClipsEnabled = preRenderAllClips,
         )
     }
 
@@ -273,6 +283,9 @@ class SecureTokenStore(context: Context) {
         private const val KEY_ANIMATED_BG = "home_animated_background_enabled"
         private const val KEY_REDUCE_MOTION = "home_reduce_motion_enabled"
         private const val KEY_SHOW_OPENING_ANIMATION = "app_show_opening_animation"
+        private const val KEY_OPENROUTER_MODEL = "ai_openrouter_selected_model"
+        private const val KEY_AUTO_PRERENDER = "editor_auto_prerender_enabled"
+        private const val KEY_PRERENDER_ALL_CLIPS = "editor_prerender_all_clips"
 
         const val GEMINI_API_KEYS_URL = "https://aistudio.google.com/apikey"
 

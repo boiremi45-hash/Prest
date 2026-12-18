@@ -1,10 +1,13 @@
 package com.example.domain.cc
 
+import android.util.Log
 import com.example.data.model.CcEffectKeyframe
 import com.example.data.model.CcLayerEffectSpec
 import com.example.data.model.CcLayerSpec
 import com.example.data.model.CcPreset
+import com.example.data.model.CubicBezierPoints
 import com.example.data.model.CurvePoint
+import com.example.data.model.EasingGraph
 import com.example.data.model.HslBandValue
 import com.example.data.model.HslColorBand
 import com.example.data.model.PresetCategory
@@ -23,6 +26,8 @@ import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xml.sax.InputSource
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
 import java.io.ByteArrayInputStream
 import java.io.StringReader
 import java.io.StringWriter
@@ -36,6 +41,7 @@ import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
 import javax.xml.transform.stream.StreamResult
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
  * Pure JVM + Android XML CC parser & serializer.
@@ -134,13 +140,1110 @@ object XmlCcParser {
         if (lower.endsWith(".xml") ||
             lower.endsWith(".cc") ||
             lower.endsWith(".xml.cc") ||
+            lower.endsWith(".am") ||
             utf8Text.contains("<")
         ) {
+            if (looksLikeAlightMotionXml(cleanName, utf8Text)) {
+                val amResult = parseAlightMotionDocument(cleanName, utf8Text)
+                if (amResult != null) return listOf(amResult.preset)
+            }
             val xmlPresets = parseXmlDocuments(cleanName, utf8Text)
             if (xmlPresets.isNotEmpty()) return xmlPresets
         }
 
         return listOf(parseFallbackKeyValueCc(cleanName, utf8Text))
+    }
+
+    data class AmTransformAnchor(
+        val pivotX: Float = 0f,
+        val pivotY: Float = 0f,
+    )
+
+    data class AmSpeedKeyframe(
+        val timeMs: Long,
+        val speed: Float,
+    )
+
+    data class AmXmlParseResult(
+        val preset: CcPreset,
+        val effectCount: Int,
+        val keyframeCount: Int,
+        val durationMs: Long,
+        val skippedEffects: List<String>,
+        val hasAnyValidEdits: Boolean,
+        val anchor: AmTransformAnchor? = null,
+        val speedKeyframes: List<AmSpeedKeyframe> = emptyList(),
+    )
+
+    private val AM_XML_TAG_REGEX = Regex(
+        """<\s*(project|layers|layer|param|keyframe|time-remapping)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun looksLikeAlightMotionXml(fileName: String, xmlText: String): Boolean {
+        val lower = fileName.lowercase(Locale.US)
+        if (lower.endsWith(".am") && xmlText.contains("<")) return true
+        return AM_XML_TAG_REGEX.containsMatchIn(xmlText)
+    }
+
+    private fun logParserInfo(message: String) {
+        runCatching { Log.i("XmlCcParser", message) }
+    }
+
+    private data class AmRawKeyframe(
+        val timeMs: Long,
+        val rawValue: String,
+        val interpolation: String,
+        val bezier: CubicBezierPoints? = null,
+    )
+
+    private data class AmChannelKf(
+        val timeMs: Long,
+        val value: Float,
+        val interpolation: String,
+        val bezier: CubicBezierPoints? = null,
+    )
+
+    private class AmEffectAccumulator(
+        val rawType: String,
+        val enabled: Boolean,
+    ) {
+        val scalars = linkedMapOf<String, Float>()
+        val keyframes = linkedMapOf<String, List<CcEffectKeyframe>>()
+        var curves: RgbCurvesSpec? = null
+        val hsl = linkedMapOf<HslColorBand, HslBandValue>()
+    }
+
+    private data class DomPullEvent(
+        val type: Int,
+        val tagName: String? = null,
+        val attrs: List<Pair<String, String>> = emptyList(),
+    )
+
+    private class DomEventPullParser(doc: Document) : XmlPullParser {
+        private val events: List<DomPullEvent> = buildList {
+            add(DomPullEvent(XmlPullParser.START_DOCUMENT))
+            fun visit(el: Element) {
+                val attrs = buildList {
+                    val map = el.attributes
+                    for (i in 0 until map.length) {
+                        val node = map.item(i)
+                        add(node.nodeName to (node.nodeValue ?: ""))
+                    }
+                }
+                add(DomPullEvent(XmlPullParser.START_TAG, el.tagName, attrs))
+                val children = el.childNodes
+                for (i in 0 until children.length) {
+                    val child = children.item(i)
+                    if (child is Element) visit(child)
+                }
+                add(DomPullEvent(XmlPullParser.END_TAG, el.tagName))
+            }
+            doc.documentElement?.let { visit(it) }
+            add(DomPullEvent(XmlPullParser.END_DOCUMENT))
+        }
+        private var idx = 0
+
+        override fun getEventType(): Int = events.getOrElse(idx) { events.last() }.type
+        override fun next(): Int {
+            if (idx < events.lastIndex) idx++
+            return eventType
+        }
+        override fun getName(): String? = events.getOrElse(idx) { events.last() }.tagName
+        override fun getAttributeCount(): Int = events.getOrElse(idx) { events.last() }.attrs.size
+        override fun getAttributeName(index: Int): String =
+            events.getOrElse(idx) { events.last() }.attrs[index].first
+        override fun getAttributeValue(index: Int): String =
+            events.getOrElse(idx) { events.last() }.attrs[index].second
+        override fun getAttributeValue(namespace: String?, name: String?): String? =
+            events.getOrElse(idx) { events.last() }.attrs.firstOrNull { it.first == name }?.second
+
+        override fun setFeature(name: String?, state: Boolean) {}
+        override fun getFeature(name: String?): Boolean = false
+        override fun setProperty(name: String?, value: Any?) {}
+        override fun getProperty(name: String?): Any? = null
+        override fun setInput(input: java.io.Reader?) {}
+        override fun setInput(inputStream: java.io.InputStream?, inputEncoding: String?) {}
+        override fun getInputEncoding(): String? = null
+        override fun defineEntityReplacementText(entityName: String?, replacementText: String?) {}
+        override fun getNamespaceCount(depth: Int): Int = 0
+        override fun getNamespacePrefix(pos: Int): String? = null
+        override fun getNamespaceUri(pos: Int): String? = null
+        override fun getNamespace(prefix: String?): String? = null
+        override fun getDepth(): Int = 0
+        override fun getPositionDescription(): String = ""
+        override fun getLineNumber(): Int = -1
+        override fun getColumnNumber(): Int = -1
+        override fun isWhitespace(): Boolean = false
+        override fun getText(): String? = null
+        override fun getTextCharacters(holderForStartAndLength: IntArray?): CharArray? = null
+        override fun getNamespace(): String = ""
+        override fun getPrefix(): String? = null
+        override fun isEmptyElementTag(): Boolean = false
+        override fun getAttributeNamespace(index: Int): String = ""
+        override fun getAttributePrefix(index: Int): String? = null
+        override fun getAttributeType(index: Int): String = "CDATA"
+        override fun isAttributeDefault(index: Int): Boolean = false
+        override fun nextToken(): Int = next()
+        override fun require(type: Int, namespace: String?, name: String?) {}
+        override fun nextText(): String = ""
+        override fun nextTag(): Int = next()
+    }
+
+    private fun createXmlPullParser(xmlText: String): XmlPullParser {
+        val native = runCatching {
+            val factory = XmlPullParserFactory.newInstance().apply {
+                isNamespaceAware = false
+            }
+            factory.newPullParser().apply {
+                setInput(StringReader(xmlText))
+            }
+        }.getOrNull()
+        if (native != null) return native
+
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = false
+            runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            isXIncludeAware = false
+            isExpandEntityReferences = false
+        }
+        val builder = factory.newDocumentBuilder()
+        val doc = builder.parse(InputSource(StringReader(xmlText)))
+        return DomEventPullParser(doc)
+    }
+
+    /**
+     * Parses Alight Motion (.xml / .am) documents using Android [XmlPullParser] as the primary format.
+     * Supports `<project>` -> `<layers>` -> `<layer>` -> `<effects>` -> `<effect>` -> `<param>` -> `<keyframe>`
+     * (plus `<bezier>`), `<transform>` (`<position>`, `<scale>`, `<rotation>`, `<opacity>`, `<anchor>`),
+     * and `<speed>` / `<time-remapping>`.
+     */
+    fun parseAlightMotionDocument(fileName: String, xmlText: String): AmXmlParseResult? {
+        if (xmlText.isBlank() || !xmlText.contains("<")) return null
+        return runCatching {
+            val parser = createXmlPullParser(xmlText)
+
+            var projectTitle: String? = null
+            var projectDurationMs = 0L
+            var projectWidth = 1080f
+            var projectHeight = 1920f
+            var rootDetected = false
+
+            val modules = linkedSetOf<String>()
+            val skippedEffects = linkedSetOf<String>()
+            val parsedLayers = mutableListOf<LayerBuilder>()
+            var totalKeyframes = 0
+            var totalEffectsApplied = 0
+            var speedKeyframeList = mutableListOf<AmSpeedKeyframe>()
+            var parsedSpeedMultiplier: Double? = null
+
+            // Transform channels collected with exact millisecond timestamps (NO synthetic shake!)
+            val posXKfs = mutableListOf<AmChannelKf>()
+            val posYKfs = mutableListOf<AmChannelKf>()
+            val scaleKfs = mutableListOf<AmChannelKf>()
+            val rotKfs = mutableListOf<AmChannelKf>()
+            val opacityKfs = mutableListOf<AmChannelKf>()
+            var staticPosX: Float? = null
+            var staticPosY: Float? = null
+            var staticScalePct: Float? = null
+            var staticRotDeg: Float? = null
+            var staticOpacity: Float? = null
+            var parsedAnchor: AmTransformAnchor? = null
+            var maxKfTimeMs = 0L
+            var maxLayerEndMs = 0L
+
+            // Summary accumulators
+            var brightness = 0.0
+            var exposure = 0.0
+            var contrast = 0.0
+            var saturation = 0.0
+            var hueShift = 0.0
+            var temperature = 0.0
+            var tint = 0.0
+            var highlights = 0.0
+            var shadows = 0.0
+            var glowIntensity = 0.0
+            var vignetteIntensity = 0.0
+            var grainAmount = 0.0
+            var blurRadius = 0.0
+            var shakeIntensity = 0.0
+            var globalCurves = RgbCurvesSpec()
+            val globalHsl = linkedMapOf<HslColorBand, HslBandValue>()
+
+            fun parserAttr(vararg keys: String): String? {
+                for (k in keys) {
+                    val v = parser.getAttributeValue(null, k)
+                    if (v != null) return v
+                }
+                val count = parser.attributeCount
+                for (i in 0 until count) {
+                    val attrName = parser.getAttributeName(i)?.lowercase(Locale.US) ?: continue
+                    if (keys.any { it.lowercase(Locale.US) == attrName }) {
+                        return parser.getAttributeValue(i)
+                    }
+                }
+                return null
+            }
+
+            fun parseDurationAttrMs(raw: String?): Long {
+                if (raw.isNullOrBlank()) return 0L
+                val trimmed = raw.trim().lowercase(Locale.US)
+                if (trimmed.endsWith("ms")) {
+                    return trimmed.removeSuffix("ms").trim().toDoubleOrNull()?.roundToLong()?.coerceAtLeast(0L) ?: 0L
+                }
+                if (trimmed.endsWith("s")) {
+                    return ((trimmed.removeSuffix("s").trim().toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong().coerceAtLeast(0L)
+                }
+                val num = trimmed.toDoubleOrNull() ?: return 0L
+                return if (!trimmed.contains('.') && num >= 300.0) {
+                    num.roundToLong().coerceAtLeast(0L)
+                } else {
+                    (num * 1000.0).roundToLong().coerceAtLeast(0L)
+                }
+            }
+
+            fun parseSecToMs(raw: String?): Long {
+                val sec = raw?.trim()?.removeSuffix("s")?.toDoubleOrNull() ?: 0.0
+                return (sec * 1000.0).roundToLong().coerceAtLeast(0L).also {
+                    if (it > maxKfTimeMs) maxKfTimeMs = it
+                }
+            }
+
+            fun normalizeInterp(raw: String?): String {
+                val clean = raw?.trim()?.lowercase(Locale.US) ?: return "linear"
+                return when (clean) {
+                    "2", "hold", "step", "none", "constant" -> "hold"
+                    "1", "bezier", "cubic", "ease", "ease_in_out", "easeinout" -> "bezier"
+                    "0", "linear", "" -> "linear"
+                    else -> when {
+                        clean.contains("hold") || clean.contains("step") -> "hold"
+                        clean.contains("bezier") || clean.contains("cubic") || clean.contains("ease") -> "bezier"
+                        else -> "linear"
+                    }
+                }
+            }
+
+            fun parseBezierFromCurrentTag(): CubicBezierPoints? {
+                val x1 = parserAttr("x1", "cx1", "p1x")?.toFloatOrNull()
+                val y1 = parserAttr("y1", "cy1", "p1y")?.toFloatOrNull()
+                val x2 = parserAttr("x2", "cx2", "p2x")?.toFloatOrNull()
+                val y2 = parserAttr("y2", "cy2", "p2y")?.toFloatOrNull()
+                if (x1 != null && y1 != null && x2 != null && y2 != null) {
+                    return CubicBezierPoints(x1, y1, x2, y2)
+                }
+                val ctrl = parserAttr("bezier", "control", "points", "value", "v")
+                val nums = parseNumericPair(ctrl)
+                if (nums.size >= 4) {
+                    return CubicBezierPoints(nums[0], nums[1], nums[2], nums[3])
+                }
+                return null
+            }
+
+            fun skipSubtree() {
+                var depth = 1
+                while (depth > 0) {
+                    when (parser.next()) {
+                        XmlPullParser.START_TAG -> depth++
+                        XmlPullParser.END_TAG -> depth--
+                        XmlPullParser.END_DOCUMENT -> break
+                    }
+                }
+            }
+
+            fun isRecognizedAmEffect(fxLower: String): Boolean {
+                if (fxLower.isBlank()) return true
+                val knownKeywords = listOf(
+                    "color adjust", "coloradjust", "color grade", "colorgrade", "color_grade", "colortune",
+                    "color", "brightness", "contrast", "exposure", "gamma", "saturation", "vibrance",
+                    "hue", "temperature", "warmth", "white balance", "whitebalance", "color balance", "colorbalance",
+                    "levels", "highlight", "shadow", "tint", "colorize", "gradient", "lut",
+                    "curve", "hsl", "selectivecolor", "selective color",
+                    "shake", "wiggle", "oscillate", "jitter",
+                    "blur", "gaussian", "glow", "bloom", "halation",
+                    "vignette", "grain", "noise", "chromatic", "aberration", "rgbsplit", "rgb split",
+                    "sharpen", "unsharp", "transform", "speed", "time-remapping", "timeremapping", "time remapping",
+                )
+                return knownKeywords.any { fxLower.contains(it) }
+            }
+
+            fun amOffsetX(raw: Float): Float =
+                if (abs(raw) > 2.5f) (raw / (projectWidth * 0.5f).coerceAtLeast(100f)).coerceIn(-1.5f, 1.5f)
+                else raw.coerceIn(-1.5f, 1.5f)
+
+            fun amOffsetY(raw: Float): Float =
+                if (abs(raw) > 2.5f) (raw / (projectHeight * 0.5f).coerceAtLeast(100f)).coerceIn(-1.5f, 1.5f)
+                else raw.coerceIn(-1.5f, 1.5f)
+
+            fun recordParamIntoEffect(
+                acc: AmEffectAccumulator,
+                paramNameRaw: String,
+                scalarRaw: String?,
+                kfs: List<AmRawKeyframe>,
+            ) {
+                val fxLower = acc.rawType.lowercase(Locale.US)
+                val pName = paramNameRaw.lowercase(Locale.US).trim()
+
+                // Handle curve points embedded in Curves effect
+                if (fxLower.contains("curve") && (pName == "rgb" || pName == "white" || pName == "master" || pName == "r" || pName == "red" || pName == "g" || pName == "green" || pName == "b" || pName == "blue")) {
+                    val pts = parseCurvePointString(scalarRaw.orEmpty())
+                    if (pts.size >= 2) {
+                        acc.curves = assignCurveChannel(acc.curves ?: RgbCurvesSpec(), pName, pts)
+                        globalCurves = assignCurveChannel(globalCurves, pName, pts)
+                    }
+                    return
+                }
+                if (fxLower.contains("hsl")) {
+                    val numVal = scalarRaw?.toFloatOrNull()
+                    if (numVal != null) {
+                        val band = HslColorBand.entries.firstOrNull { pName.contains(it.name.lowercase(Locale.US)) }
+                        if (band != null) {
+                            val cur = acc.hsl[band] ?: HslBandValue()
+                            val updated = when {
+                                pName.contains("hue") -> cur.copy(hue = numVal.coerceIn(-50f, 50f))
+                                pName.contains("sat") -> cur.copy(saturation = numVal.coerceIn(-50f, 50f))
+                                else -> cur.copy(lightness = numVal.coerceIn(-50f, 50f))
+                            }
+                            acc.hsl[band] = updated
+                            globalHsl[band] = updated
+                            return
+                        }
+                    }
+                }
+
+                // Speed / Time-remapping embedded inside <effect>
+                if (pName == "speed" || pName == "speedmultiplier" || fxLower.contains("time-remapping") || fxLower.contains("timeremapping") || fxLower.contains("time remapping")) {
+                    if (kfs.isNotEmpty()) {
+                        val sk = kfs.mapNotNull { kf ->
+                            kf.rawValue.toFloatOrNull()?.let { spd ->
+                                AmSpeedKeyframe(kf.timeMs, spd.coerceIn(0.1f, 10f))
+                            }
+                        }
+                        if (sk.isNotEmpty()) {
+                            speedKeyframeList.addAll(sk)
+                            parsedSpeedMultiplier = sk.map { it.speed.toDouble() }.average()
+                        }
+                    } else {
+                        scalarRaw?.toDoubleOrNull()?.let { parsedSpeedMultiplier = it.coerceIn(0.1, 10.0) }
+                    }
+                    return
+                }
+
+                val targetKey: String = when {
+                    pName == "saturation" || pName == "sat" -> "saturation"
+                    pName == "contrast" || pName == "con" -> "contrast"
+                    pName == "exposure" || pName == "exp" || pName == "ev" ||
+                        pName == "exposure / brightness" || pName == "brightness" || pName == "bright" -> "exposure"
+                    pName == "temperature" || pName == "temp" || pName == "warmth" || pName == "kelvin" -> "temperature"
+                    pName == "vibrance" || pName == "vib" -> "vibrance"
+                    pName == "hue" || pName == "hue shift" || pName == "hueshift" -> "hue_shift"
+                    pName == "vignette" || (fxLower.contains("vignette") && (pName == "intensity" || pName == "strength" || pName == "amount" || pName == "size")) -> "vignette"
+                    pName == "glow" || pName == "bloom" || pName == "glow / bloom" || ((fxLower.contains("glow") || fxLower.contains("bloom")) && (pName == "intensity" || pName == "strength" || pName == "amount" || pName == "radius" || pName == "alpha")) -> "glow"
+                    pName == "blur" || (fxLower.contains("blur") && (pName == "radius" || pName == "strength" || pName == "amount")) -> "blur"
+                    pName == "grain" || pName == "noise" || ((fxLower.contains("grain") || fxLower.contains("noise")) && (pName == "amount" || pName == "strength" || pName == "intensity")) -> "grain"
+                    pName == "chromatic" || pName == "aberration" || ((fxLower.contains("chromatic") || fxLower.contains("aberration")) && (pName == "strength" || pName == "amount" || pName == "intensity")) -> "chromatic_aberration"
+                    pName == "sharpen" || (fxLower.contains("sharpen") && (pName == "strength" || pName == "amount" || pName == "intensity")) -> "sharpen"
+                    pName == "tint" || pName == "greenmagenta" -> "tint"
+                    pName == "highlights" || pName == "highlight" -> "highlights"
+                    pName == "shadows" || pName == "shadow" -> "shadows"
+                    pName == "whites" || pName == "white" -> "whites"
+                    pName == "blacks" || pName == "black" -> "blacks"
+                    pName == "gamma" -> "gamma"
+                    pName == "shake" || pName == "magnitude" || pName == "amplitude" || ((fxLower.contains("shake") || fxLower.contains("oscillate") || fxLower.contains("wiggle")) && (pName == "strength" || pName == "intensity" || pName == "amount" || pName == "mag")) -> "shake"
+                    else -> return
+                }
+
+                val allRawNums = (listOfNotNull(scalarRaw?.toDoubleOrNull()) + kfs.mapNotNull { it.rawValue.toDoubleOrNull() })
+                if (allRawNums.isEmpty()) return
+
+                // Detect AM multiplier convention (1.0 neutral, e.g. 1.0 -> 1.2) vs signed delta (0.0 neutral)
+                val looksLikeMultiplier = allRawNums.all { it >= 0.0 } &&
+                    allRawNums.any { it in 0.999..3.5 } &&
+                    allRawNums.maxOrNull()!! <= 3.5 &&
+                    (allRawNums.any { it > 1.001 } || (allRawNums.contains(1.0) && !allRawNums.contains(0.0)))
+
+                fun convertAmValue(raw: Double): Float = when (targetKey) {
+                    "saturation" -> when {
+                        abs(raw) > 3.5 -> raw.coerceIn(-100.0, 100.0)
+                        looksLikeMultiplier -> ((raw - 1.0) * 100.0).coerceIn(-100.0, 100.0)
+                        else -> (raw * 100.0).coerceIn(-100.0, 100.0)
+                    }.toFloat()
+                    "contrast" -> when {
+                        abs(raw) > 3.5 -> (raw / 100.0).coerceIn(-1.0, 1.0)
+                        looksLikeMultiplier -> (raw - 1.0).coerceIn(-1.0, 1.0)
+                        else -> raw.coerceIn(-1.0, 1.0)
+                    }.toFloat()
+                    "exposure" -> when {
+                        abs(raw) > 3.5 -> (raw / 100.0).coerceIn(-2.0, 2.0)
+                        else -> raw.coerceIn(-2.0, 2.0)
+                    }.toFloat()
+                    "temperature" -> when {
+                        raw in 1500.0..15000.0 -> ((raw - 6500.0) / 3500.0).coerceIn(-1.0, 1.0)
+                        else -> normalizeTempDelta(raw)
+                    }.toFloat()
+                    "vibrance" -> when {
+                        abs(raw) > 3.5 -> (raw / 100.0).coerceIn(-1.0, 1.0)
+                        looksLikeMultiplier -> (raw - 1.0).coerceIn(-1.0, 1.0)
+                        else -> raw.coerceIn(-1.0, 1.0)
+                    }.toFloat()
+                    "hue_shift" -> raw.coerceIn(-180.0, 180.0).toFloat()
+                    "vignette", "glow", "grain", "chromatic_aberration", "sharpen", "shake" ->
+                        normalize01Value(raw).toFloat()
+                    "blur" -> normalizeBlurRadius(raw).toFloat()
+                    "gamma" -> raw.coerceIn(0.25, 3.0).toFloat()
+                    else -> normalizeSignedUnit(raw).toFloat()
+                }
+
+                val mappedKfs = kfs.mapNotNull { kf ->
+                    val num = kf.rawValue.toDoubleOrNull() ?: return@mapNotNull null
+                    val finalEasing: String
+                    val finalBezier: CubicBezierPoints?
+                    when (kf.interpolation) {
+                        "hold" -> {
+                            finalEasing = "hold"
+                            finalBezier = null
+                        }
+                        "bezier" -> {
+                            if (kf.bezier != null) {
+                                finalEasing = "bezier"
+                                finalBezier = kf.bezier
+                            } else {
+                                // Missing <bezier> control points -> fallback safely to linear
+                                finalEasing = "linear"
+                                finalBezier = null
+                            }
+                        }
+                        else -> {
+                            finalEasing = "linear"
+                            finalBezier = null
+                        }
+                    }
+                    CcEffectKeyframe(
+                        time01 = 0f, // finalized after duration is known
+                        value = convertAmValue(num),
+                        easing = finalEasing,
+                        timeMs = kf.timeMs,
+                        bezier = finalBezier,
+                    )
+                }.sortedBy { it.timeMs ?: 0L }
+
+                val repValue = when {
+                    mappedKfs.isNotEmpty() -> mappedKfs[mappedKfs.size / 2].value
+                    else -> scalarRaw?.toDoubleOrNull()?.let { convertAmValue(it) } ?: return
+                }
+                if (mappedKfs.isNotEmpty()) {
+                    acc.keyframes[targetKey] = mappedKfs
+                }
+                acc.scalars[targetKey] = repValue
+
+                when (targetKey) {
+                    "exposure" -> exposure += repValue
+                    "contrast" -> contrast += repValue
+                    "saturation" -> saturation += repValue
+                    "hue_shift" -> hueShift += repValue
+                    "temperature" -> temperature += repValue
+                    "tint" -> tint += repValue
+                    "highlights" -> highlights += repValue
+                    "shadows" -> shadows += repValue
+                    "glow" -> glowIntensity = maxOf(glowIntensity, repValue.toDouble())
+                    "vignette" -> vignetteIntensity = maxOf(vignetteIntensity, repValue.toDouble())
+                    "grain" -> grainAmount = maxOf(grainAmount, repValue.toDouble())
+                    "blur" -> blurRadius = maxOf(blurRadius, repValue.toDouble())
+                    "shake" -> shakeIntensity = maxOf(shakeIntensity, repValue.toDouble())
+                }
+            }
+
+            fun parseTransformTag() {
+                var depth = 1
+                var activeChannel = ""
+                while (depth > 0) {
+                    when (parser.next()) {
+                        XmlPullParser.START_TAG -> {
+                            val tag = parser.name.lowercase(Locale.US)
+                            when (tag) {
+                                "position", "location", "offset" -> {
+                                    activeChannel = "position"
+                                    val pair = parseNumericPair(parserAttr("value", "v"))
+                                    (parserAttr("x")?.toFloatOrNull() ?: pair.getOrNull(0))?.let { staticPosX = amOffsetX(it) }
+                                    (parserAttr("y")?.toFloatOrNull() ?: pair.getOrNull(1))?.let { staticPosY = amOffsetY(it) }
+                                }
+                                "scale" -> {
+                                    activeChannel = "scale"
+                                    val pair = parseNumericPair(parserAttr("value", "v"))
+                                    (parserAttr("x")?.toFloatOrNull() ?: pair.getOrNull(0))?.let {
+                                        staticScalePct = normalizeScalePercent(it)
+                                    }
+                                }
+                                "rotation", "rotate" -> {
+                                    activeChannel = "rotation"
+                                    parserAttr("value", "v", "angle")?.toFloatOrNull()?.let {
+                                        staticRotDeg = it
+                                    }
+                                }
+                                "opacity", "alpha" -> {
+                                    activeChannel = "opacity"
+                                    parserAttr("value", "v")?.toFloatOrNull()?.let { rawOp ->
+                                        staticOpacity = (if (rawOp > 1.5f) rawOp / 100f else rawOp).coerceIn(0f, 1f)
+                                    }
+                                }
+                                "anchor", "anchorpoint", "pivot" -> {
+                                    activeChannel = "anchor"
+                                    val pair = parseNumericPair(parserAttr("value", "v"))
+                                    val ax = parserAttr("x")?.toFloatOrNull() ?: pair.getOrNull(0)
+                                    val ay = parserAttr("y")?.toFloatOrNull() ?: pair.getOrNull(1)
+                                    if (ax != null || ay != null) {
+                                        val nx = (ax ?: 0f).let { if (abs(it) > 1.5f) it / projectWidth else it }.coerceIn(-0.5f, 0.5f)
+                                        val ny = (ay ?: 0f).let { if (abs(it) > 1.5f) it / projectHeight else it }.coerceIn(-0.5f, 0.5f)
+                                        parsedAnchor = AmTransformAnchor(nx, ny)
+                                    }
+                                }
+                                "keyframe", "kf" -> {
+                                    val timeMs = parseSecToMs(parserAttr("time", "t"))
+                                    val rawVal = parserAttr("value", "v")
+                                    val rawX = parserAttr("x")?.toFloatOrNull()
+                                    val rawY = parserAttr("y")?.toFloatOrNull()
+                                    val interp = normalizeInterp(parserAttr("interpolation", "easing", "e"))
+                                    var bezier = if (interp == "bezier") parseBezierFromCurrentTag() else null
+
+                                    // Consume children of <keyframe> (e.g. <bezier>) and matching END_TAG
+                                    var kfDepth = 1
+                                    while (kfDepth > 0) {
+                                        when (parser.next()) {
+                                            XmlPullParser.START_TAG -> {
+                                                if (parser.name.equals("bezier", true) || parser.name.equals("control", true)) {
+                                                    bezier = parseBezierFromCurrentTag() ?: bezier
+                                                }
+                                                kfDepth++
+                                            }
+                                            XmlPullParser.END_TAG -> kfDepth--
+                                            XmlPullParser.END_DOCUMENT -> break
+                                        }
+                                    }
+                                    val effInterp = if (interp == "bezier" && bezier == null) "linear" else interp
+                                    totalKeyframes++
+
+                                    when (activeChannel) {
+                                        "position" -> {
+                                            val pair = parseNumericPair(rawVal)
+                                            val x = rawX ?: pair.getOrNull(0)
+                                            val y = rawY ?: pair.getOrNull(1)
+                                            x?.let { posXKfs += AmChannelKf(timeMs, amOffsetX(it), effInterp, bezier) }
+                                            y?.let { posYKfs += AmChannelKf(timeMs, amOffsetY(it), effInterp, bezier) }
+                                        }
+                                        "scale" -> {
+                                            val pair = parseNumericPair(rawVal)
+                                            val s = rawX ?: pair.firstOrNull()
+                                            s?.let { scaleKfs += AmChannelKf(timeMs, normalizeScalePercent(it), effInterp, bezier) }
+                                        }
+                                        "rotation" -> {
+                                            val r = rawVal?.toFloatOrNull() ?: parseNumericPair(rawVal).firstOrNull()
+                                            r?.let { rotKfs += AmChannelKf(timeMs, it, effInterp, bezier) }
+                                        }
+                                        "opacity" -> {
+                                            val o = rawVal?.toFloatOrNull()
+                                            o?.let { rawOp ->
+                                                val norm = (if (rawOp > 1.5f) rawOp / 100f else rawOp).coerceIn(0f, 1f)
+                                                opacityKfs += AmChannelKf(timeMs, norm, effInterp, bezier)
+                                            }
+                                        }
+                                    }
+                                    continue
+                                }
+                            }
+                            depth++
+                        }
+                        XmlPullParser.END_TAG -> {
+                            val tag = parser.name.lowercase(Locale.US)
+                            if (tag == "position" || tag == "location" || tag == "offset" ||
+                                tag == "scale" || tag == "rotation" || tag == "rotate" ||
+                                tag == "opacity" || tag == "alpha" || tag == "anchor" ||
+                                tag == "anchorpoint" || tag == "pivot"
+                            ) {
+                                activeChannel = ""
+                            }
+                            depth--
+                        }
+                        XmlPullParser.END_DOCUMENT -> break
+                    }
+                }
+            }
+
+            fun parseSpeedTag() {
+                parserAttr("value", "v", "multiplier", "speed")?.toDoubleOrNull()?.let {
+                    parsedSpeedMultiplier = it.coerceIn(0.1, 10.0)
+                }
+                var depth = 1
+                while (depth > 0) {
+                    when (parser.next()) {
+                        XmlPullParser.START_TAG -> {
+                            val tag = parser.name.lowercase(Locale.US)
+                            if (tag == "keyframe" || tag == "kf") {
+                                val tMs = parseSecToMs(parserAttr("time", "t"))
+                                val v = parserAttr("value", "v")?.toFloatOrNull()
+                                if (v != null) {
+                                    speedKeyframeList += AmSpeedKeyframe(tMs, v.coerceIn(0.1f, 10f))
+                                    totalKeyframes++
+                                }
+                            }
+                            depth++
+                        }
+                        XmlPullParser.END_TAG -> depth--
+                        XmlPullParser.END_DOCUMENT -> break
+                    }
+                }
+            }
+
+            fun parseEffectTag(currentLayer: LayerBuilder) {
+                val rawType = parserAttr("type", "id", "name")?.trim().orEmpty()
+                val fxLower = rawType.lowercase(Locale.US)
+                val enabled = parserAttr("enabled", "isEnabled")?.let { !it.equals("false", true) } ?: true
+
+                if (fxLower.contains("copybackground") || fxLower.contains("copybg") || fxLower.contains("passthrough")) {
+                    skipSubtree()
+                    return
+                }
+
+                if (!isRecognizedAmEffect(fxLower)) {
+                    val installedExt = com.example.domain.video.LunaDynamicEffectRegistry.findByXmlEffectId(rawType)
+                    if (installedExt != null) {
+                        currentLayer.effects += CcLayerEffectSpec(
+                            effectId = installedExt.shaderKey(),
+                            effectType = "dynamic_extension",
+                            displayName = installedExt.name,
+                            enabled = enabled,
+                            scalarValues = mapOf(
+                                "intensity" to installedExt.defaultIntensity,
+                                "p1" to installedExt.defaultP1,
+                                "p2" to installedExt.defaultP2,
+                                "p3" to installedExt.defaultP3,
+                                "p4" to installedExt.defaultP4,
+                            ),
+                        )
+                        modules += installedExt.name
+                        totalEffectsApplied++
+                        skipSubtree()
+                        return
+                    }
+                    val skippedLabel = "Skipped: $rawType"
+                    logParserInfo(skippedLabel)
+                    skippedEffects += skippedLabel
+                    currentLayer.unsupported += skippedLabel
+                    skipSubtree()
+                    return
+                }
+
+                val acc = AmEffectAccumulator(rawType = rawType, enabled = enabled)
+                val friendlyModule = mapEffectIdToFriendlyName(fxLower)
+                    ?: if (rawType.isNotBlank()) cleanEffectDisplayName(rawType) else "Color Grade"
+                modules += friendlyModule
+
+                // Handle direct scalar attributes on <effect>
+                listOf("saturation", "contrast", "exposure", "brightness", "temperature", "vibrance", "hue", "vignette", "glow", "blur", "grain")
+                    .forEach { attrKey ->
+                        parserAttr(attrKey)?.let { rawVal ->
+                            recordParamIntoEffect(acc, attrKey, rawVal, emptyList())
+                        }
+                    }
+
+                var depth = 1
+                while (depth > 0) {
+                    when (parser.next()) {
+                        XmlPullParser.START_TAG -> {
+                            val tag = parser.name.lowercase(Locale.US)
+                            when (tag) {
+                                "param", "property" -> {
+                                    val pName = parserAttr("name", "id", "key").orEmpty()
+                                    val pVal = parserAttr("value", "v")
+                                    val rawKfs = mutableListOf<AmRawKeyframe>()
+                                    var pDepth = 1
+                                    while (pDepth > 0) {
+                                        when (parser.next()) {
+                                            XmlPullParser.START_TAG -> {
+                                                val cTag = parser.name.lowercase(Locale.US)
+                                                if (cTag == "keyframe" || cTag == "kf") {
+                                                    val tMs = parseSecToMs(parserAttr("time", "t"))
+                                                    val kv = parserAttr("value", "v").orEmpty()
+                                                    val interp = normalizeInterp(parserAttr("interpolation", "easing", "e"))
+                                                    var bez = if (interp == "bezier") parseBezierFromCurrentTag() else null
+                                                    var kDepth = 1
+                                                    while (kDepth > 0) {
+                                                        when (parser.next()) {
+                                                            XmlPullParser.START_TAG -> {
+                                                                if (parser.name.equals("bezier", true) || parser.name.equals("control", true)) {
+                                                                    bez = parseBezierFromCurrentTag() ?: bez
+                                                                }
+                                                                kDepth++
+                                                            }
+                                                            XmlPullParser.END_TAG -> kDepth--
+                                                            XmlPullParser.END_DOCUMENT -> break
+                                                        }
+                                                    }
+                                                    rawKfs += AmRawKeyframe(tMs, kv, interp, bez)
+                                                    totalKeyframes++
+                                                } else {
+                                                    pDepth++
+                                                }
+                                            }
+                                            XmlPullParser.END_TAG -> pDepth--
+                                            XmlPullParser.END_DOCUMENT -> break
+                                        }
+                                    }
+                                    if (pName.isNotBlank()) {
+                                        recordParamIntoEffect(acc, pName, pVal, rawKfs)
+                                    }
+                                }
+                                "curve", "curves", "rgb", "white", "master", "r", "red", "g", "green", "b", "blue" -> {
+                                    val ch = parserAttr("channel", "name") ?: tag
+                                    val ptsAttr = parserAttr("points", "pts", "value", "v")
+                                    val pts = mutableListOf<CurvePoint>()
+                                    if (!ptsAttr.isNullOrBlank()) pts += parseCurvePointString(ptsAttr)
+                                    var cDepth = 1
+                                    while (cDepth > 0) {
+                                        when (parser.next()) {
+                                            XmlPullParser.START_TAG -> {
+                                                val ptTag = parser.name.lowercase(Locale.US)
+                                                if (ptTag == "pt" || ptTag == "point" || ptTag == "p") {
+                                                    val px = parserAttr("x")?.toFloatOrNull()
+                                                    val py = parserAttr("y")?.toFloatOrNull()
+                                                    if (px != null && py != null) {
+                                                        pts += CurvePoint(normalizeCurveCoord(px), normalizeCurveCoord(py))
+                                                    }
+                                                }
+                                                cDepth++
+                                            }
+                                            XmlPullParser.END_TAG -> cDepth--
+                                            XmlPullParser.END_DOCUMENT -> break
+                                        }
+                                    }
+                                    if (pts.size >= 2) {
+                                        val sortedPts = pts.sortedBy { it.x }
+                                        acc.curves = assignCurveChannel(acc.curves ?: RgbCurvesSpec(), ch, sortedPts)
+                                        globalCurves = assignCurveChannel(globalCurves, ch, sortedPts)
+                                    }
+                                }
+                                else -> depth++
+                            }
+                        }
+                        XmlPullParser.END_TAG -> depth--
+                        XmlPullParser.END_DOCUMENT -> break
+                    }
+                }
+
+                // Fallback defaults if effect element declared type="Blur"/"Glow"/"Vignette" with no <param>
+                if (acc.scalars.isEmpty() && acc.keyframes.isEmpty() && acc.curves == null && acc.hsl.isEmpty()) {
+                    when {
+                        fxLower.contains("glow") || fxLower.contains("bloom") -> {
+                            acc.scalars["glow"] = 0.45f
+                            glowIntensity = maxOf(glowIntensity, 0.45)
+                        }
+                        fxLower.contains("vignette") -> {
+                            acc.scalars["vignette"] = 0.40f
+                            vignetteIntensity = maxOf(vignetteIntensity, 0.40)
+                        }
+                        fxLower.contains("blur") -> {
+                            acc.scalars["blur"] = 4.0f
+                            blurRadius = maxOf(blurRadius, 4.0)
+                        }
+                        fxLower.contains("grain") -> {
+                            acc.scalars["grain"] = 0.30f
+                            grainAmount = maxOf(grainAmount, 0.30)
+                        }
+                        fxLower.contains("shake") -> {
+                            acc.scalars["shake"] = 0.45f
+                            shakeIntensity = maxOf(shakeIntensity, 0.45)
+                        }
+                    }
+                }
+
+                if (acc.scalars.isNotEmpty() || acc.keyframes.isNotEmpty() || acc.curves != null || acc.hsl.isNotEmpty()) {
+                    val effectType = when {
+                        acc.curves != null -> "curves"
+                        acc.hsl.isNotEmpty() -> "hsl"
+                        else -> inferEffectType(fxLower, acc.scalars.keys)
+                    }
+                    currentLayer.effects += CcLayerEffectSpec(
+                        effectId = rawType.ifBlank { effectType },
+                        effectType = effectType,
+                        displayName = friendlyModule,
+                        enabled = acc.enabled,
+                        scalarValues = acc.scalars.toMap(),
+                        keyframes = acc.keyframes.toMap(),
+                        curves = acc.curves,
+                        hsl = acc.hsl.toMap(),
+                    )
+                    totalEffectsApplied++
+                }
+            }
+
+            var activeLayer: LayerBuilder? = null
+            fun getOrCreateLayer(): LayerBuilder {
+                activeLayer?.let { return it }
+                return LayerBuilder(
+                    id = "am_layer_${parsedLayers.size}",
+                    name = projectTitle?.ifBlank { null } ?: "AM Layer ${parsedLayers.size + 1}",
+                    durationMsHint = projectDurationMs.toFloat(),
+                ).also {
+                    parsedLayers += it
+                    activeLayer = it
+                }
+            }
+
+            var eventType = parser.eventType
+            while (eventType != XmlPullParser.END_DOCUMENT) {
+                if (eventType == XmlPullParser.START_TAG) {
+                    val tag = parser.name.lowercase(Locale.US)
+                    when (tag) {
+                        "project", "scene" -> {
+                            rootDetected = true
+                            parserAttr("title", "name", "label")?.takeIf { it.isNotBlank() }?.let { projectTitle = it }
+                            val dur = parseDurationAttrMs(parserAttr("durationMs", "duration", "totalTime"))
+                            if (dur > projectDurationMs) projectDurationMs = dur
+                            parserAttr("width")?.toFloatOrNull()?.takeIf { it >= 100f }?.let { projectWidth = it }
+                            parserAttr("height")?.toFloatOrNull()?.takeIf { it >= 100f }?.let { projectHeight = it }
+                        }
+                        "layer", "shape" -> {
+                            rootDetected = true
+                            val idx = parsedLayers.size
+                            val layerName = parserAttr("name", "label", "title")?.takeIf { it.isNotBlank() }
+                                ?: parserAttr("type")?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+                                ?: "AM Layer ${idx + 1}"
+                            val enabled = parserAttr("enabled", "isEnabled")?.let { !it.equals("false", true) } ?: true
+                            val blend = parserAttr("blending", "blendMode", "blend")?.ifBlank { null } ?: "normal"
+                            val opacity = (parserAttr("opacity", "alpha")?.toFloatOrNull() ?: 1f).let {
+                                if (it > 1.5f) it / 100f else it
+                            }.coerceIn(0f, 1f)
+                            val startMs = parseDurationAttrMs(parserAttr("start", "startTime", "inPoint"))
+                            val explicitDur = parseDurationAttrMs(parserAttr("duration", "durationMs"))
+                            val endMs = parseDurationAttrMs(parserAttr("end", "endTime", "outPoint")).let {
+                                if (it > 0L) it else startMs + explicitDur
+                            }
+                            if (endMs > maxLayerEndMs) maxLayerEndMs = endMs
+                            val lb = LayerBuilder(
+                                id = "am_layer_$idx",
+                                name = layerName,
+                                isEnabled = enabled,
+                                blendMode = blend,
+                                opacity = opacity,
+                                durationMsHint = (endMs - startMs).coerceAtLeast(0L).toFloat(),
+                            )
+                            parsedLayers += lb
+                            activeLayer = lb
+                        }
+                        "effect" -> {
+                            rootDetected = true
+                            parseEffectTag(getOrCreateLayer())
+                        }
+                        "transform" -> {
+                            rootDetected = true
+                            parseTransformTag()
+                        }
+                        "speed", "time-remapping", "timeremapping" -> {
+                            rootDetected = true
+                            parseSpeedTag()
+                        }
+                    }
+                } else if (eventType == XmlPullParser.END_TAG) {
+                    val tag = parser.name.lowercase(Locale.US)
+                    if (tag == "layer" || tag == "shape") {
+                        activeLayer = null
+                    }
+                }
+                eventType = parser.next()
+            }
+
+            if (!rootDetected) return@runCatching null
+
+            val resolvedDurationMs = maxOf(projectDurationMs, maxLayerEndMs, maxKfTimeMs)
+            val kfDenomMs = resolvedDurationMs.coerceAtLeast(1L).toFloat()
+
+            // Finalize proportional time01 on effect keyframes while preserving exact timeMs!
+            val finalLayers = parsedLayers.filter { it.hasContent() }.map { lb ->
+                val finalizedEffects = lb.effects.map { fx ->
+                    if (fx.keyframes.isEmpty()) fx
+                    else fx.copy(
+                        keyframes = fx.keyframes.mapValues { (_, list) ->
+                            list.map { kf ->
+                                val tMs = kf.timeMs ?: 0L
+                                val t01 = if (resolvedDurationMs > 0L) (tMs.toFloat() / kfDenomMs).coerceIn(0f, 1f) else 0f
+                                kf.copy(time01 = t01)
+                            }
+                        },
+                    )
+                }
+                lb.build().copy(effects = finalizedEffects)
+            }
+
+            // Build exact Transform PresetNormalizedKeyframe list (WITHOUT synthesizing fake shake!)
+            val transformKeyframes = mutableListOf<PresetNormalizedKeyframe>()
+            val allTransformTimes = (posXKfs.map { it.timeMs } + posYKfs.map { it.timeMs } +
+                scaleKfs.map { it.timeMs } + rotKfs.map { it.timeMs } + opacityKfs.map { it.timeMs })
+                .distinct()
+                .sorted()
+
+            fun sampleAmChannel(list: List<AmChannelKf>, tMs: Long, fallback: Float): Float {
+                if (list.isEmpty()) return fallback
+                val sorted = list.sortedBy { it.timeMs }
+                sorted.firstOrNull { it.timeMs == tMs }?.let { return it.value }
+                if (tMs <= sorted.first().timeMs) return sorted.first().value
+                if (tMs >= sorted.last().timeMs) return sorted.last().value
+                for (i in 0 until sorted.lastIndex) {
+                    val a = sorted[i]
+                    val b = sorted[i + 1]
+                    if (tMs in a.timeMs..b.timeMs) {
+                        val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
+                        val rawU = ((tMs - a.timeMs) / span).coerceIn(0f, 1f)
+                        val e = when {
+                            a.interpolation == "hold" -> if (rawU >= 1f) 1f else 0f
+                            a.bezier != null -> a.bezier.evaluate(rawU)
+                            else -> rawU
+                        }
+                        return a.value + (b.value - a.value) * e
+                    }
+                }
+                return fallback
+            }
+
+            fun resolveSegmentInterpolation(tMs: Long): Pair<EasingGraph, CubicBezierPoints?> {
+                val candidates = listOf(posXKfs, posYKfs, scaleKfs, rotKfs, opacityKfs)
+                    .mapNotNull { ch -> ch.firstOrNull { it.timeMs == tMs } }
+                val holdMatch = candidates.firstOrNull { it.interpolation == "hold" }
+                if (holdMatch != null) return EasingGraph.NONE to null
+                val bezMatch = candidates.firstOrNull { it.bezier != null }
+                if (bezMatch != null) return EasingGraph.EASE to bezMatch.bezier
+                return EasingGraph.LINEAR to null
+            }
+
+            if (allTransformTimes.isNotEmpty()) {
+                modules += "Motion Transform"
+                val xDef = staticPosX ?: 0f
+                val yDef = staticPosY ?: 0f
+                val sDef = staticScalePct ?: 100f
+                val rDef = staticRotDeg ?: 0f
+                val oDef = staticOpacity ?: 1f
+                allTransformTimes.forEach { tMs ->
+                    val (easing, bez) = resolveSegmentInterpolation(tMs)
+                    val pos01 = if (resolvedDurationMs > 0L) (tMs.toFloat() / kfDenomMs).coerceIn(0f, 1f) else 0f
+                    transformKeyframes += PresetNormalizedKeyframe(
+                        position01 = pos01,
+                        easing = easing,
+                        posX = sampleAmChannel(posXKfs, tMs, xDef),
+                        posY = sampleAmChannel(posYKfs, tMs, yDef),
+                        zoomPercent = sampleAmChannel(scaleKfs, tMs, sDef),
+                        rotateDeg = sampleAmChannel(rotKfs, tMs, rDef),
+                        opacity = sampleAmChannel(opacityKfs, tMs, oDef),
+                        timeMs = tMs,
+                        bezierX1 = bez?.x1,
+                        bezierY1 = bez?.y1,
+                        bezierX2 = bez?.x2,
+                        bezierY2 = bez?.y2,
+                    )
+                }
+                totalEffectsApplied++
+            } else {
+                val hasStaticTransform = (staticPosX != null && abs(staticPosX!!) > 0.002f) ||
+                    (staticPosY != null && abs(staticPosY!!) > 0.002f) ||
+                    (staticScalePct != null && abs(staticScalePct!! - 100f) > 0.25f) ||
+                    (staticRotDeg != null && abs(staticRotDeg!!) > 0.1f) ||
+                    (staticOpacity != null && staticOpacity!! < 0.995f) ||
+                    (parsedAnchor != null)
+                if (hasStaticTransform) {
+                    modules += "Transform"
+                    transformKeyframes += PresetNormalizedKeyframe(
+                        position01 = 0f,
+                        easing = EasingGraph.LINEAR,
+                        posX = staticPosX ?: 0f,
+                        posY = staticPosY ?: 0f,
+                        zoomPercent = staticScalePct ?: 100f,
+                        rotateDeg = staticRotDeg ?: 0f,
+                        opacity = staticOpacity ?: 1f,
+                        timeMs = 0L,
+                    )
+                    totalEffectsApplied++
+                }
+            }
+
+            if (speedKeyframeList.isNotEmpty() && parsedSpeedMultiplier == null) {
+                parsedSpeedMultiplier = speedKeyframeList.map { it.speed.toDouble() }.average()
+            }
+            val finalSpeed = (parsedSpeedMultiplier ?: 1.0).coerceIn(0.1, 4.0)
+            if (abs(finalSpeed - 1.0) > 0.02 || speedKeyframeList.isNotEmpty()) {
+                modules += "Speed Ramp"
+                totalEffectsApplied++
+            }
+
+            val hasValidEdits = totalEffectsApplied > 0 ||
+                !globalCurves.isIdentity() ||
+                globalHsl.isNotEmpty() ||
+                transformKeyframes.isNotEmpty() ||
+                speedKeyframeList.isNotEmpty() ||
+                abs(finalSpeed - 1.0) > 0.02
+
+            val name = projectTitle?.ifBlank { null } ?: cleanDisplayName(fileName)
+            val resolvedCat = inferCategory(
+                exposure = exposure,
+                contrast = contrast,
+                saturation = saturation,
+                brightness = brightness,
+                temperature = temperature,
+                glow = glowIntensity,
+                grain = grainAmount,
+                vignette = vignetteIntensity,
+                shake = shakeIntensity,
+                zoomPulse = 0.0,
+                blur = blurRadius,
+                speed = finalSpeed,
+            )
+
+            val preset = CcPreset(
+                name = name,
+                fileName = normalizeXmlFileName(fileName),
+                category = resolvedCat,
+                description = "Alight Motion XML (${totalEffectsApplied} effects, $totalKeyframes keyframes)",
+                sourceType = "imported_xml",
+                presetFormat = "XML_CC",
+                ccVersion = "Alight Motion XML",
+                folderName = "My CCs",
+                effectModules = modules.ifEmpty { listOf("Color Grade") }.toList(),
+                tags = listOf("AM XML", "XML CC"),
+                brightness = brightness,
+                exposure = exposure,
+                contrast = contrast,
+                saturation = saturation,
+                hueShift = hueShift,
+                temperature = temperature,
+                tint = tint,
+                highlights = highlights,
+                shadows = shadows,
+                glowIntensity = glowIntensity,
+                vignetteIntensity = vignetteIntensity,
+                grainAmount = grainAmount,
+                blurRadius = blurRadius,
+                zoomPulse = 0.0,
+                shakeIntensity = shakeIntensity,
+                speedMultiplier = finalSpeed,
+                rotationDegrees = staticRotDeg?.toDouble() ?: 0.0,
+                curvesJson = CcPreset.encodeCurves(globalCurves),
+                hslJson = CcPreset.encodeHsl(globalHsl),
+                keyframesJson = if (transformKeyframes.isNotEmpty()) PresetKeyframeStretchHelper.encode(transformKeyframes) else "",
+                layersJson = CcPreset.encodeLayers(finalLayers),
+                unsupportedEffects = skippedEffects.toList(),
+                durationMs = resolvedDurationMs,
+                rawHeaderSnippet = xmlText.take(360),
+            ).clamped()
+
+            AmXmlParseResult(
+                preset = preset,
+                effectCount = totalEffectsApplied,
+                keyframeCount = totalKeyframes,
+                durationMs = resolvedDurationMs,
+                skippedEffects = skippedEffects.toList(),
+                hasAnyValidEdits = hasValidEdits,
+                anchor = parsedAnchor,
+                speedKeyframes = speedKeyframeList.sortedBy { it.timeMs },
+            )
+        }.getOrNull()
     }
 
     private fun parseZipBundle(bytes: ByteArray): List<CcPreset> {

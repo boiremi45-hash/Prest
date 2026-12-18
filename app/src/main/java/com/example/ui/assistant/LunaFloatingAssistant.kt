@@ -43,9 +43,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -77,12 +80,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -114,6 +119,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.example.data.model.TransitionType
 import com.example.data.model.VelocityPreset
+import com.example.domain.ai.OpenRouterClient
+import com.example.domain.ai.OpenRouterModels
 import com.example.domain.assistant.AssistantActionKind
 import com.example.domain.assistant.AssistantActionSpec
 import com.example.domain.assistant.AssistantMessage
@@ -123,6 +130,7 @@ import com.example.domain.assistant.AssistantSuggestion
 import com.example.domain.assistant.LunaAssistantEngine
 import com.example.domain.assistant.LunaUpscaleResult
 import com.example.domain.enhancer.EnhanceResolution
+import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.enhancer.SecureTokenStore
 import com.example.ui.studio.StudioViewModel
 import com.example.ui.theme.CyberCyan
@@ -292,7 +300,11 @@ private fun LunaAssistantBottomSheet(
     onNavigateEditor: () -> Unit,
 ) {
     val context = LocalContext.current
-    val tokenStore = remember(context) { SecureTokenStore(context) }
+    val coordinator = remember(context) { LunaEnhancerCoordinator.getInstance(context) }
+    val tokenStore = coordinator.tokenStore
+    val appSettings by coordinator.appSettings.collectAsStateWithLifecycle()
+    val availableModels by OpenRouterClient.availableModels.collectAsStateWithLifecycle()
+    val installedExtensions by viewModel.installedExtensions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
@@ -300,19 +312,85 @@ private fun LunaAssistantBottomSheet(
     val timelineCtx = viewModel.currentAssistantContext()
     var inputText by remember { mutableStateOf("") }
     var isThinking by remember { mutableStateOf(false) }
+    var thinkingLabel by remember { mutableStateOf("LUNA is checking timeline & preparing action…") }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var showExtensionsDialog by remember { mutableStateOf(false) }
+
+    val amAssistantLog by viewModel.amAssistantLog.collectAsStateWithLifecycle()
+    var seenAmLogCount by remember { mutableIntStateOf(0) }
 
     val messages = remember {
         mutableStateListOf(
             AssistantMessage(
                 role = AssistantMessageRole.LUNA,
                 text = if (timelineCtx.activeClipHasMedia) {
-                    "Ready on \"${timelineCtx.activeClipName}\". Ask me for Shake, Reverse, Speed, Transitions, Effects, or 720p–4K Upscale."
+                    "Ready on \"${timelineCtx.activeClipName}\". Tap AI Read XML to interpret & extend presets with free OpenRouter models, or ask for Shake, Reverse, Speed, Pre-render, Transitions, or 4K Upscale."
                 } else {
-                    "Hi! Pick a video clip first or tell me what edit you want (Shake, Reverse, Speed, Transition, or 4K Upscale)."
+                    "Hi! Pick a video clip first or tap AI Read XML to interpret & install preset effects with free OpenRouter models."
                 },
             )
         )
     }
+
+    LaunchedEffect(amAssistantLog) {
+        if (amAssistantLog.size > seenAmLogCount) {
+            amAssistantLog.drop(seenAmLogCount).forEach { notice ->
+                messages += AssistantMessage(
+                    role = AssistantMessageRole.LUNA,
+                    text = notice,
+                )
+            }
+            seenAmLogCount = amAssistantLog.size
+        }
+    }
+
+    val pickAmXmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) {
+                viewModel.importXmlCcsFromUris(
+                    context = context,
+                    uris = uris,
+                    applyLastToClip = true,
+                )
+            }
+        },
+    )
+
+    val pickAiXmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null && !isThinking) {
+                val modelId = appSettings.selectedOpenRouterModelId
+                isThinking = true
+                thinkingLabel = "Reading XML with $modelId…"
+                messages += AssistantMessage(
+                    role = AssistantMessageRole.USER,
+                    text = "AI Read XML ($modelId)",
+                )
+                scope.launch {
+                    val res = viewModel.interpretXmlWithAi(context, uri, modelId)
+                    isThinking = false
+                    thinkingLabel = "LUNA is checking timeline & preparing action…"
+                    res.onSuccess { interpreted ->
+                        val extNote = if (interpreted.newExtensions.isNotEmpty()) {
+                            " Ready to install ${interpreted.newExtensions.size} new runtime effect extension(s)."
+                        } else ""
+                        messages += AssistantMessage(
+                            role = AssistantMessageRole.LUNA,
+                            text = "Interpreted \"${interpreted.fileName}\".$extNote Review and apply below.",
+                            aiXmlResult = interpreted,
+                        )
+                    }.onFailure { err ->
+                        messages += AssistantMessage(
+                            role = AssistantMessageRole.LUNA,
+                            text = "Could not interpret XML: ${err.message ?: "Unknown error"}",
+                        )
+                    }
+                }
+            }
+        },
+    )
 
     val pickVideoLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -580,6 +658,33 @@ private fun LunaAssistantBottomSheet(
                     )
                 }
             }
+
+            AssistantActionKind.PRE_RENDER -> {
+                if (!ctx.activeClipHasMedia) {
+                    updateMessage(msgId) {
+                        it.copy(
+                            isPendingConfig = false,
+                            isApplied = false,
+                            text = "Pick a video clip first so I can pre-render smooth preview frames.",
+                        )
+                    }
+                } else {
+                    viewModel.preRenderPreviewCache(
+                        context = context,
+                        includeAllClips = appSettings.preRenderAllClipsEnabled,
+                        onlySelectedClip = false,
+                    )
+                    updateMessage(msgId) {
+                        it.copy(
+                            isPendingConfig = false,
+                            isApplied = true,
+                            canUndo = false,
+                            actionSpec = spec,
+                            text = "Pre-rendering smooth proxy frames in the background. Check live progress on the Pre-render pill at the top-left of the Editor preview.",
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -589,6 +694,7 @@ private fun LunaAssistantBottomSheet(
         inputText = ""
         messages += AssistantMessage(role = AssistantMessageRole.USER, text = text)
         isThinking = true
+        thinkingLabel = "LUNA is checking timeline & preparing action…"
         scope.launch {
             val ctx = viewModel.currentAssistantContext()
             val geminiKey = tokenStore.getRawGeminiKey()
@@ -596,6 +702,8 @@ private fun LunaAssistantBottomSheet(
                 prompt = text,
                 timelineContext = ctx,
                 geminiApiKey = geminiKey,
+                openRouterApiKey = OpenRouterClient.resolveConfiguredApiKey(),
+                openRouterModelId = appSettings.selectedOpenRouterModelId,
             )
             isThinking = false
             when (result) {
@@ -780,6 +888,90 @@ private fun LunaAssistantBottomSheet(
                 }
             }
 
+            // OpenRouter Free Model Picker + Installed Extensions Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .minimumInteractiveComponentSize()
+                        .clickable { showModelPicker = true }
+                        .testTag("assistant_model_selector_pill"),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Surface(
+                        color = ObsidianSurfaceContainer,
+                        shape = RoundedCornerShape(50),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (OpenRouterClient.isConfigured()) LunaMint else StudioAmber),
+                            )
+                            Text(
+                                text = OpenRouterModels.displayLabelFor(appSettings.selectedOpenRouterModelId, availableModels),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDropDown,
+                                contentDescription = "Select OpenRouter free model",
+                                tint = CyberCyan,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { showExtensionsDialog = true }
+                        .testTag("assistant_extensions_pill"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = ElectricViolet.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(50),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, ElectricViolet.copy(alpha = 0.5f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Extension,
+                                contentDescription = "Manage runtime effect extensions",
+                                tint = ElectricViolet,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "${installedExtensions.size} FX ext",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Quick Action Chips
             Row(
                 modifier = Modifier
@@ -787,7 +979,97 @@ private fun LunaAssistantBottomSheet(
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(enabled = !isThinking) {
+                            pickAiXmlLauncher.launch(arrayOf("text/xml", "application/xml", "*/*"))
+                        }
+                        .testTag("assistant_ai_read_xml_chip"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = ElectricViolet.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(50),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.8f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = CyberCyan,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "AI Read XML",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable {
+                            pickAmXmlLauncher.launch(arrayOf("text/xml", "application/xml", "*/*"))
+                        }
+                        .testTag("assistant_import_am_xml_chip"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = LunaMintContainer,
+                        shape = RoundedCornerShape(50),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, LunaMint.copy(alpha = 0.7f)),
+                    ) {
+                        Text(
+                            text = "Import AM XML",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LunaMint,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { sendPrompt("Pre-render timeline") }
+                        .testTag("assistant_prerender_chip"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = StudioAmber.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(50),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, StudioAmber.copy(alpha = 0.65f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bolt,
+                                contentDescription = null,
+                                tint = StudioAmber,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Pre-render",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
                 listOf(
                     "Add Shake",
                     "Reverse Clip",
@@ -859,13 +1141,36 @@ private fun LunaAssistantBottomSheet(
                                 it.copy(
                                     isUndone = true,
                                     isApplied = false,
+                                    aiXmlApplied = false,
                                     isExpandingAdjust = false,
-                                    text = "Undid ${it.actionSpec?.title ?: "action"}.",
+                                    text = "Undid ${it.actionSpec?.title ?: it.aiXmlResult?.presetName ?: "action"}.",
                                 )
                             }
                         },
                         onSelectSuggestion = { suggestion ->
                             applySuggestion(suggestion)
+                        },
+                        onApplyAiXml = {
+                            val res = msg.aiXmlResult
+                            if (res != null) {
+                                val summary = viewModel.applyAiXmlResult(context, res)
+                                updateMessage(msg.id) {
+                                    it.copy(
+                                        aiXmlApplied = true,
+                                        isApplied = true,
+                                        isUndone = false,
+                                        canUndo = true,
+                                        text = summary,
+                                    )
+                                }
+                            }
+                        },
+                        onPreRenderNow = {
+                            viewModel.preRenderPreviewCache(
+                                context = context,
+                                includeAllClips = appSettings.preRenderAllClipsEnabled,
+                                onlySelectedClip = false,
+                            )
                         },
                     )
                 }
@@ -878,7 +1183,7 @@ private fun LunaAssistantBottomSheet(
                             modifier = Modifier.padding(end = 48.dp),
                         ) {
                             Text(
-                                text = "LUNA is checking timeline & preparing action…",
+                                text = thinkingLabel,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = CyberCyan,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -951,6 +1256,25 @@ private fun LunaAssistantBottomSheet(
             }
         }
     }
+
+    if (showModelPicker) {
+        OpenRouterModelPickerSheet(
+            selectedModelId = appSettings.selectedOpenRouterModelId,
+            onSelectModel = { modelId ->
+                coordinator.setSelectedOpenRouterModel(modelId)
+                showModelPicker = false
+            },
+            onDismiss = { showModelPicker = false },
+        )
+    }
+
+    if (showExtensionsDialog) {
+        InstalledExtensionsDialog(
+            extensions = installedExtensions,
+            onRemove = { id -> viewModel.removeInstalledExtension(id) },
+            onDismiss = { showExtensionsDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -966,6 +1290,8 @@ private fun AssistantMessageBubble(
     onToggleAdjust: () -> Unit,
     onUndo: () -> Unit,
     onSelectSuggestion: (AssistantSuggestion) -> Unit,
+    onApplyAiXml: () -> Unit = {},
+    onPreRenderNow: () -> Unit = {},
 ) {
     if (message.role == AssistantMessageRole.USER) {
         Box(
@@ -1038,6 +1364,16 @@ private fun AssistantMessageBubble(
             val upscaleResult = message.upscaleResult
             if (upscaleResult != null) {
                 LunaUpscaleBeforeAfterCard(result = upscaleResult)
+            }
+
+            // 2b. AI XML Preset Interpretation Card
+            val aiXmlResult = message.aiXmlResult
+            if (aiXmlResult != null) {
+                AiXmlInterpretationCard(
+                    result = aiXmlResult,
+                    isApplied = message.aiXmlApplied,
+                    onApplyAndInstall = onApplyAiXml,
+                )
             }
 
             // 3. Pending Configurator OR Inline "Adjust" Sliders
@@ -1147,6 +1483,24 @@ private fun AssistantMessageBubble(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = CyberCyan,
                             )
+                        }
+                    }
+
+                    if (message.aiXmlApplied && hasMedia) {
+                        OutlinedButton(
+                            onClick = onPreRenderNow,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, StudioAmber.copy(alpha = 0.65f)),
+                            modifier = Modifier.testTag("assistant_post_xml_prerender_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bolt,
+                                contentDescription = "Pre-render smooth preview",
+                                tint = StudioAmber,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pre-render", style = MaterialTheme.typography.labelMedium, color = StudioAmber)
                         }
                     }
                 }

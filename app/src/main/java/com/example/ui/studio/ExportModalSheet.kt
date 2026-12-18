@@ -133,18 +133,8 @@ fun ExportModalSheet(
     }
 
     var fileName by remember(defaultBaseName) { mutableStateOf(defaultBaseName) }
-    var resIdx by remember(projectResolution) {
-        mutableIntStateOf(
-            when {
-                projectResolution.contains("4K", ignoreCase = true) -> 4
-                projectResolution.contains("2K", ignoreCase = true) -> 3
-                projectResolution.contains("720") -> 1
-                projectResolution.contains("480") -> 0
-                else -> 2
-            }
-        )
-    }
-    var frameRate by remember(projectFps) { mutableIntStateOf(projectFps.coerceIn(1, 120)) }
+    var resIdx by remember { mutableIntStateOf(2) }
+    var frameRate by remember { mutableIntStateOf(60) }
     var opticalFlow by remember { mutableStateOf(false) }
     var codec by remember { mutableStateOf(ExportCodec.H264) }
     var bitrateMbps by remember { mutableIntStateOf(24) }
@@ -392,12 +382,12 @@ fun ExportModalSheet(
                 }
                 Text(
                     text = if (aspectPreset == AspectPreset.CUSTOM) {
-                        "Composition: Custom ${customWidth}×${customHeight} • ${resolution.shortLabel} @ ${frameRate}fps"
+                        "Final MP4 master locks 1080p • 60fps • H.264 (Custom ${customWidth}×${customHeight})"
                     } else {
-                        "Composition: ${aspectPreset.label} • ${resolution.shortLabel} @ ${frameRate}fps"
+                        "Final MP4 master locks 1080p • 60fps • H.264 (${aspectPreset.label})"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = CyberCyan,
                 )
 
                 Row(

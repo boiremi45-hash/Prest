@@ -235,7 +235,9 @@ object VideoEffectsEngine {
     ): MatrixTransformation {
         return MatrixTransformation { presentationTimeUs ->
             val p = shaderParamsProvider()
-            val timeMs = presentationTimeUs / 1_000L
+            val speedScale = p.previewSpeedFactor.coerceIn(0.1f, 20f).toDouble()
+            val effectiveUs = (presentationTimeUs.toDouble() / speedScale).toLong().coerceAtLeast(0L)
+            val timeMs = effectiveUs / 1_000L
             val eval = KeyframeEvaluator.evaluate(
                 keyframes = p.keyframes,
                 localTimeMs = timeMs,
@@ -252,7 +254,7 @@ object VideoEffectsEngine {
                 StabilizeMode.MOST_STABLE -> 1.20f
             }
 
-            val tSec = presentationTimeUs / 1_000_000.0
+            val tSec = effectiveUs / 1_000_000.0
             val fxZoom = if (filterPreset.zoomPulse > 0.02) {
                 (filterPreset.zoomPulse * filterIntensity * 0.16).toFloat() *
                     (0.5f + 0.5f * sin(tSec * 2.0 * PI * 1.25).toFloat())
@@ -421,6 +423,7 @@ object VideoEffectsEngine {
         overrideTargetHeight: Int? = null,
         ccTracks: List<CcTrackItem> = emptyList(),
         ccEnabled: Boolean = true,
+        previewSpeedFactor: Float = 1f,
     ): Effects {
         val spans = com.example.data.model.computeTrackSpans(allClips, clip.trackIndex)
         val transitionWindows = buildTransitionWindows(spans, transitions)
@@ -483,6 +486,7 @@ object VideoEffectsEngine {
             bones = bones,
             ccEnabled = ccEnabled,
             ccTracks = ccTracks,
+            previewSpeedFactor = previewSpeedFactor,
         )
 
         val resolvedHeight = overrideTargetHeight ?: config.resolution.targetHeight
@@ -549,6 +553,7 @@ object VideoEffectsEngine {
         capcutGhostWindows: List<CapCutGhostWindow> = emptyList(),
         ccEnabled: Boolean = true,
         ccTracks: List<CcTrackItem> = emptyList(),
+        previewSpeedFactor: Float = 1f,
     ): LunaShaderParams {
         val fi = filterIntensity.coerceIn(0f, 1f)
         val effectiveMotionBlur = if (
@@ -597,6 +602,7 @@ object VideoEffectsEngine {
             ccTracks = ccTracks,
             fallbackCcPreset = filterPreset,
             fallbackCcIntensity = fi,
+            previewSpeedFactor = previewSpeedFactor,
         )
     }
 
@@ -711,14 +717,53 @@ object VideoEffectsEngine {
         // 3. Base Real-time Custom GLSL Multi-Shader (Adjust + Mask + Motion Blur + Animations + Transitions + Delay Glitch)
         pipeline.add(LunaGlEffect(shaderParamsProvider))
 
-        // 3b. Ordered top-to-bottom Effect Chain passes (Effects run as a chain, top to bottom)
+        // 3b. Ordered top-to-bottom Effect Chain passes (built-in + AI-installed runtime extensions)
         effectLayers
             .filter { fx ->
                 val key = fx.resolvedShaderKey()
                 fx.isEnabled && key.isNotBlank() && key != "delay_glitch" && key != "time_slice"
             }
             .forEach { fx ->
-                pipeline.add(LunaChainGlEffect(layerId = fx.id, paramsProvider = shaderParamsProvider))
+                val key = fx.resolvedShaderKey()
+                if (key.startsWith(DynamicEffectExtension.EXT_PREFIX)) {
+                    val ext = LunaDynamicEffectRegistry.findByShaderKey(key)
+                    if (ext != null && ext.mode == DynamicEffectMode.CUSTOM_GLSL) {
+                        pipeline.add(DynamicCustomGlEffect(ext, layerId = fx.id, paramsProvider = shaderParamsProvider))
+                    } else if (ext != null) {
+                        val subLayers = ext.compositeLayers.ifEmpty {
+                            listOf(CompositeLayerTemplate(shaderKey = ext.fallbackShaderKey, intensity = ext.defaultIntensity))
+                        }
+                        subLayers.forEach { sub ->
+                            val subKey = sub.shaderKey.trim()
+                            if (subKey.isNotBlank() && !subKey.startsWith(DynamicEffectExtension.EXT_PREFIX)) {
+                                pipeline.add(
+                                    LunaChainGlEffect(
+                                        layerId = fx.id,
+                                        paramsProvider = {
+                                            val base = shaderParamsProvider()
+                                            base.copy(
+                                                effectLayers = base.effectLayers.map { item ->
+                                                    if (item.id == fx.id) {
+                                                        item.copy(
+                                                            shaderKey = subKey,
+                                                            intensity = (item.intensity * sub.intensity).coerceIn(0f, 1f),
+                                                            param1 = sub.p1.coerceIn(0f, 1f),
+                                                            param2 = sub.p2.coerceIn(0f, 1f),
+                                                            param3 = sub.p3.coerceIn(0f, 1f),
+                                                            param4 = sub.p4.coerceIn(0f, 1f),
+                                                        )
+                                                    } else item
+                                                }
+                                            )
+                                        },
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    pipeline.add(LunaChainGlEffect(layerId = fx.id, paramsProvider = shaderParamsProvider))
+                }
             }
 
         // 4 & 5. Image/Video Overlays and Text Overlays (used in hardware MP4 Export; Preview renders them interactively in Compose above PlayerView)

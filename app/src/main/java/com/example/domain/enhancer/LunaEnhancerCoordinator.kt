@@ -121,6 +121,19 @@ class LunaEnhancerCoordinator private constructor(context: Context) {
         tokenStore.updateSettings { it.copy(showOpeningAnimation = enabled) }
     }
 
+    fun setSelectedOpenRouterModel(modelId: String) {
+        val cleaned = modelId.trim().ifBlank { "openrouter/free" }
+        tokenStore.updateSettings { it.copy(selectedOpenRouterModelId = cleaned) }
+    }
+
+    fun setAutoPreRenderEnabled(enabled: Boolean) {
+        tokenStore.updateSettings { it.copy(autoPreRenderEnabled = enabled) }
+    }
+
+    fun setPreRenderAllClipsEnabled(enabled: Boolean) {
+        tokenStore.updateSettings { it.copy(preRenderAllClipsEnabled = enabled) }
+    }
+
     fun saveHuggingFaceToken(rawToken: String): Result<String> {
         val res = tokenStore.saveToken(rawToken)
         if (res.isSuccess) {

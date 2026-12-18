@@ -61,15 +61,21 @@ import com.example.data.model.computeTrackSpans
 import com.example.data.model.defaultTimelineTracks
 import com.example.data.model.fillCanvasZoomPercent
 import com.example.data.repository.PresetRepository
+import com.example.domain.ai.AiXmlInterpretResult
+import com.example.domain.ai.AiXmlPresetInterpreter
 import com.example.domain.assistant.AssistantTimelineContext
 import com.example.domain.assistant.LunaUpscaleResult
+import com.example.domain.cc.XmlCcApplier
 import com.example.domain.cc.XmlCcParser
 import com.example.domain.enhancer.EnhanceInterpolation
 import com.example.domain.enhancer.EnhanceResolution
 import com.example.domain.enhancer.EnhanceSettings
 import com.example.domain.enhancer.EnhancerVideoProcessor
+import com.example.domain.video.DynamicEffectExtension
 import com.example.domain.video.ExportConfig
 import com.example.domain.video.ExportUiState
+import com.example.domain.video.LunaDynamicEffectRegistry
+import com.example.domain.video.PreRenderProgressState
 import com.example.domain.video.ProxyEffectPreviewCache
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoEffectsEngine
@@ -236,6 +242,8 @@ class StudioViewModel(
 
     val cachedProxyUris: StateFlow<Map<String, String>> = ProxyEffectPreviewCache.cachedProxyUris
     val isProxyCaching: StateFlow<Boolean> = ProxyEffectPreviewCache.isCaching
+    val preRenderProgress: StateFlow<PreRenderProgressState> = ProxyEffectPreviewCache.progressState
+    val installedExtensions: StateFlow<List<DynamicEffectExtension>> = LunaDynamicEffectRegistry.extensions
 
     private val _playheadMs = MutableStateFlow(0L)
     val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
@@ -259,6 +267,14 @@ class StudioViewModel(
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _amAssistantLog = MutableStateFlow<List<String>>(emptyList())
+    val amAssistantLog: StateFlow<List<String>> = _amAssistantLog.asStateFlow()
+
+    fun recordAmAssistantNotice(message: String) {
+        if (message.isBlank()) return
+        _amAssistantLog.value = (_amAssistantLog.value + message).takeLast(12)
+    }
 
     private var autosaveJob: Job? = null
     private var hasModifiedInSession = false
@@ -325,15 +341,26 @@ class StudioViewModel(
         }
     }
 
-    fun scheduleProxyCacheRefresh(context: Context) {
+    fun scheduleProxyCacheRefresh(
+        context: Context,
+        autoEnabled: Boolean = false,
+        includeAllClips: Boolean = false,
+    ) {
+        val snap = _snapshot.value
+        val eligible = snap.clips.count { !it.effectiveUriString().isNullOrBlank() || _selectedVideo.value != null }
+        if (!autoEnabled) {
+            ProxyEffectPreviewCache.refreshCacheStats(context, totalEligibleClips = eligible)
+            return
+        }
         val (h, fps) = _previewQuality.value.effectiveProxySpec(_autoDroppedTo360p.value)
         ProxyEffectPreviewCache.schedulePreRenderForTimeline(
             context = context,
-            snapshot = _snapshot.value,
+            snapshot = snap,
             fallbackSourceUri = _selectedVideo.value?.uri,
             bypassEffects = _bypassEffects.value,
             proxyHeight = h,
             proxyFps = fps,
+            includeUnmodifiedClips = includeAllClips,
         )
     }
 
@@ -1486,6 +1513,8 @@ class StudioViewModel(
     fun updateSelectedClipSpeed(speed: SpeedSettings) {
         val target = activeClipAtPlayhead()
         mutateClip(target.id) { it.copy(speed = speed) }
+        ProxyEffectPreviewCache.invalidateClip(target.id)
+        saveProjectImmediately()
     }
 
     fun updateSelectedClipVolume(volumePercent: Int, reduceNoise: Boolean, applyToAll: Boolean) {
@@ -3251,6 +3280,7 @@ class StudioViewModel(
         val prev = undoStack.removeLast()
         redoStack.addLast(_snapshot.value)
         _snapshot.value = prev
+        ProxyEffectPreviewCache.invalidateAll()
         syncUndoRedoFlags()
     }
 
@@ -3259,6 +3289,7 @@ class StudioViewModel(
         val next = redoStack.removeLast()
         undoStack.addLast(_snapshot.value)
         _snapshot.value = next
+        ProxyEffectPreviewCache.invalidateAll()
         syncUndoRedoFlags()
     }
 
@@ -3366,35 +3397,110 @@ class StudioViewModel(
     ) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val allParsed = withContext(Dispatchers.IO) {
+            data class ParsedEntry(
+                val fileName: String,
+                val preset: CcPreset,
+                val amResult: XmlCcParser.AmXmlParseResult? = null,
+            )
+
+            val entries = withContext(Dispatchers.IO) {
                 uris.flatMap { uri ->
                     val name = VideoExportManager.queryDisplayName(context, uri) ?: "imported_cc.xml"
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-                    if (bytes.isEmpty()) emptyList() else XmlCcParser.parseMultipleFromBytes(name, bytes)
+                    if (bytes.isEmpty()) {
+                        emptyList()
+                    } else {
+                        val utf8 = bytes.toString(java.nio.charset.StandardCharsets.UTF_8)
+                            .trimStart('\uFEFF')
+                            .trim()
+                        if (XmlCcParser.looksLikeAlightMotionXml(name, utf8)) {
+                            val amDoc = XmlCcParser.parseAlightMotionDocument(name, utf8)
+                            if (amDoc != null) {
+                                listOf(ParsedEntry(name, amDoc.preset, amDoc))
+                            } else {
+                                XmlCcParser.parseMultipleFromBytes(name, bytes).map { ParsedEntry(name, it, null) }
+                            }
+                        } else {
+                            XmlCcParser.parseMultipleFromBytes(name, bytes).map { ParsedEntry(name, it, null) }
+                        }
+                    }
                 }
             }
-            if (allParsed.isEmpty()) {
-                _statusMessage.value = "Could not read selected XML CC or .zip file."
+            if (entries.isEmpty()) {
+                val failMsg = XmlCcApplier.FAILED_NO_VALID_EFFECTS_MESSAGE
+                _statusMessage.value = failMsg
+                recordAmAssistantNotice(failMsg)
                 return@launch
             }
-            var firstSaved: CcPreset? = null
-            var count = 0
-            for (preset in allParsed) {
-                val normalized = preset.copy(
-                    sourceType = if (preset.presetFormat == "CUBE_LUT") "imported_cube" else "imported_xml",
-                    folderName = preset.folderName.ifBlank { "My CCs" },
+
+            val savedEntries = mutableListOf<ParsedEntry>()
+            var invalidAmEncountered = false
+            for (entry in entries) {
+                if (entry.amResult != null && !entry.amResult.hasAnyValidEdits) {
+                    invalidAmEncountered = true
+                    continue
+                }
+                val normalized = entry.preset.copy(
+                    sourceType = if (entry.preset.presetFormat == "CUBE_LUT") "imported_cube" else "imported_xml",
+                    folderName = entry.preset.folderName.ifBlank { "My CCs" },
                 ).clamped()
                 repository.createPreset(normalized).onSuccess { newId ->
-                    val saved = normalized.copy(id = newId)
-                    if (firstSaved == null) firstSaved = saved
-                    count++
+                    val savedPreset = normalized.copy(id = newId)
+                    val savedAm = entry.amResult?.copy(preset = savedPreset)
+                    savedEntries += entry.copy(preset = savedPreset, amResult = savedAm)
                 }
             }
-            if (applyLastToClip && firstSaved != null) {
-                applyPresetWithFit(firstSaved!!)
+
+            if (savedEntries.isEmpty()) {
+                val failMsg = if (invalidAmEncountered) {
+                    XmlCcApplier.FAILED_NO_VALID_EFFECTS_MESSAGE
+                } else {
+                    "Could not read selected XML CC or .zip file."
+                }
+                _statusMessage.value = failMsg
+                recordAmAssistantNotice(failMsg)
+                return@launch
             }
-            _statusMessage.value = if (count == 1) "Imported 1 CC" else "Imported $count CCs"
-            onImportedAndApplied()
+
+            if (applyLastToClip) {
+                val targetEntry = savedEntries.first()
+                val activeClip = activeClipAtPlayhead()
+                val applyRes = if (targetEntry.amResult != null) {
+                    XmlCcApplier.apply(
+                        snapshot = _snapshot.value,
+                        targetClipId = activeClip.id,
+                        amResult = targetEntry.amResult,
+                        fileName = targetEntry.fileName,
+                        fitToClip = _snapshot.value.fitPresetToClip,
+                    )
+                } else {
+                    XmlCcApplier.applyPreset(
+                        snapshot = _snapshot.value,
+                        targetClipId = activeClip.id,
+                        preset = targetEntry.preset,
+                        fileName = targetEntry.fileName,
+                        fitToClip = _snapshot.value.fitPresetToClip,
+                    )
+                }
+                if (applyRes.success && applyRes.updatedSnapshot != null) {
+                    mutate { applyRes.updatedSnapshot }
+                    _selectedCcTrackId.value = applyRes.appliedTrackId
+                    ProxyEffectPreviewCache.invalidateAll()
+                    saveProjectImmediately()
+                    if (targetEntry.preset.id.isNotBlank()) {
+                        repository.incrementUsage(targetEntry.preset.id)
+                    }
+                    _statusMessage.value = applyRes.message
+                    recordAmAssistantNotice(applyRes.message)
+                    onImportedAndApplied()
+                } else {
+                    _statusMessage.value = applyRes.message
+                    recordAmAssistantNotice(applyRes.message)
+                }
+            } else {
+                _statusMessage.value = if (savedEntries.size == 1) "Imported 1 CC" else "Imported ${savedEntries.size} CCs"
+                onImportedAndApplied()
+            }
         }
     }
 
@@ -3417,6 +3523,9 @@ class StudioViewModel(
         }
         val snap = _snapshot.value
         val enrichedConfig = config.copy(
+            resolution = com.example.domain.video.ExportResolution.FHD_1080P,
+            frameRate = 60,
+            codec = com.example.domain.video.ExportCodec.H264,
             aspectPreset = _aspectPreset.value,
             canvasFitMode = _canvasFitMode.value,
             customWidth = _customCanvasWidth.value,
@@ -3758,46 +3867,40 @@ class StudioViewModel(
     fun applyPresetWithFit(preset: CcPreset) {
         val activeClip = activeClipAtPlayhead()
         val fit = _snapshot.value.fitPresetToClip
-        val totalDur = totalTimelineDurationMs().coerceAtLeast(1_000L)
-        val newTrack = buildCcTrackItem(preset, totalDur)
-        val generatedKfs = PresetKeyframeStretchHelper.buildClipKeyframes(
+        val applyRes = XmlCcApplier.applyPreset(
+            snapshot = _snapshot.value,
+            targetClipId = activeClip.id,
             preset = preset,
-            targetClipDurationMs = activeClip.timelineDurationMs(),
+            fileName = preset.fileName.ifBlank { preset.name },
             fitToClip = fit,
         )
-        mutate { s ->
-            val recents = if (preset.id.isNotBlank()) (listOf(preset.id) + s.presetRecentIds).distinct().take(16) else s.presetRecentIds
-            val updatedClips = if (!s.isVideoTrackLocked(activeClip.trackIndex)) {
-                s.clips.map { c ->
-                    if (c.id == activeClip.id) {
-                        c.copy(
-                            ccPreset = preset,
-                            ccIntensity = 1.0f,
-                            keyframes = if (generatedKfs.isNotEmpty()) generatedKfs else c.keyframes,
-                        )
-                    } else c
-                }
-            } else s.clips
-            s.copy(
-                activePreset = preset,
-                filterIntensity = 1.0f,
-                ccEnabled = true,
-                ccTracks = upsertTimelineCcTrack(s.ccTracks, newTrack),
-                presetRecentIds = recents,
-                clips = updatedClips,
-            )
+        if (!applyRes.success || applyRes.updatedSnapshot == null) {
+            _statusMessage.value = applyRes.message
+            recordAmAssistantNotice(applyRes.message)
+            return
         }
-        _selectedCcTrackId.value = newTrack.id
+        mutate { applyRes.updatedSnapshot }
+        _selectedCcTrackId.value = applyRes.appliedTrackId
         ProxyEffectPreviewCache.invalidateAll()
+        saveProjectImmediately()
         if (preset.id.isNotBlank()) {
             viewModelScope.launch { repository.incrementUsage(preset.id) }
         }
-        val layerNote = if (newTrack.layers.size > 1) " (${newTrack.layers.size} layers)" else ""
-        val unsupportedNote = preset.unsupportedEffects.firstOrNull()?.let { " • $it" }.orEmpty()
-        _statusMessage.value = if (generatedKfs.isNotEmpty() && fit) {
-            "Applied ${preset.name}$layerNote (keyframes fit)$unsupportedNote"
+        val isAmOrXml = preset.ccVersion.contains("Alight Motion", ignoreCase = true) ||
+            preset.tags.any { it.equals("AM XML", ignoreCase = true) } ||
+            preset.sourceType == "imported_xml"
+        if (isAmOrXml) {
+            _statusMessage.value = applyRes.message
+            recordAmAssistantNotice(applyRes.message)
         } else {
-            "Applied ${preset.name}$layerNote$unsupportedNote"
+            val layerCount = applyRes.updatedSnapshot.ccTracks.firstOrNull { it.id == applyRes.appliedTrackId }?.layers?.size ?: 1
+            val layerNote = if (layerCount > 1) " ($layerCount layers)" else ""
+            val unsupportedNote = preset.unsupportedEffects.firstOrNull()?.let { " • $it" }.orEmpty()
+            _statusMessage.value = if (applyRes.keyframeCount > 0 && fit) {
+                "Applied ${preset.name}$layerNote (keyframes fit)$unsupportedNote"
+            } else {
+                "Applied ${preset.name}$layerNote$unsupportedNote"
+            }
         }
     }
 
@@ -3900,25 +4003,283 @@ class StudioViewModel(
         _statusMessage.value = if (next) "Magnetic snapping ON" else "Magnetic snapping OFF"
     }
 
-    fun preRenderPreviewCache(context: Context) {
+    fun preRenderPreviewCache(
+        context: Context,
+        includeAllClips: Boolean = false,
+        onlySelectedClip: Boolean = false,
+    ) {
+        val snap = _snapshot.value
+        val hasMedia = _selectedVideo.value != null || snap.clips.any { !it.effectiveUriString().isNullOrBlank() }
+        if (!hasMedia) {
+            _statusMessage.value = "Import a video clip before pre-rendering"
+            return
+        }
+        val targetClipId = if (onlySelectedClip) activeClipAtPlayhead().id else null
         viewModelScope.launch {
-            _statusMessage.value = "Pre-rendering 540p proxy cache..."
-            restoreProjectThumbnailsIfNeeded(context)
-            val (h, fps) = _previewQuality.value.effectiveProxySpec(_autoDroppedTo360p.value)
-            val rendered = ProxyEffectPreviewCache.preRenderAffectedClips(
-                context = context,
-                snapshot = _snapshot.value,
-                fallbackSourceUri = _selectedVideo.value?.uri,
-                bypassEffects = _bypassEffects.value,
-                proxyHeight = h,
-                proxyFps = fps,
-            )
-            _statusMessage.value = if (rendered > 0) {
-                "Pre-rendered $rendered section(s) to ${h}p/${fps}fps proxy cache"
-            } else {
-                "Proxy cache ready (${h}p ${fps}fps)"
+            try {
+                val (h, fps) = _previewQuality.value.effectiveProxySpec(_autoDroppedTo360p.value)
+                _statusMessage.value = if (onlySelectedClip) {
+                    "Pre-rendering selected clip (${h}p/${fps}fps)..."
+                } else {
+                    "Pre-rendering timeline (${h}p/${fps}fps)..."
+                }
+                restoreProjectThumbnailsIfNeeded(context)
+                val rendered = ProxyEffectPreviewCache.preRenderAffectedClips(
+                    context = context,
+                    snapshot = _snapshot.value,
+                    fallbackSourceUri = _selectedVideo.value?.uri,
+                    bypassEffects = _bypassEffects.value,
+                    proxyHeight = h,
+                    proxyFps = fps,
+                    includeUnmodifiedClips = includeAllClips || onlySelectedClip,
+                    onlyClipId = targetClipId,
+                )
+                _statusMessage.value = when {
+                    rendered > 0 -> "Pre-rendered $rendered clip(s) to ${h}p/${fps}fps smooth cache"
+                    ProxyEffectPreviewCache.cachedProxyUris.value.isNotEmpty() -> "Proxy cache ready (${h}p ${fps}fps)"
+                    else -> "No heavy effects found • enable \"Include raw clips\" to cache raw 4K video"
+                }
+            } catch (_: CancellationException) {
+                _statusMessage.value = "Pre-render cancelled"
+            } catch (err: Throwable) {
+                _statusMessage.value = "Pre-render failed: ${err.message ?: "unknown error"}"
             }
         }
+    }
+
+    fun cancelPreRender() {
+        ProxyEffectPreviewCache.cancelPreRender()
+        _statusMessage.value = "Pre-render cancelled"
+    }
+
+    fun clearPreRenderCache(context: Context) {
+        viewModelScope.launch {
+            val freed = ProxyEffectPreviewCache.clearDiskCache(context)
+            val label = when {
+                freed >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", freed / (1024.0 * 1024.0))
+                freed >= 1024L -> "${freed / 1024L} KB"
+                else -> "0 MB"
+            }
+            _statusMessage.value = "Cleared pre-render cache ($label freed)"
+        }
+    }
+
+    fun refreshPreRenderStats(context: Context) {
+        val eligible = _snapshot.value.clips.count { !it.effectiveUriString().isNullOrBlank() || _selectedVideo.value != null }
+        ProxyEffectPreviewCache.refreshCacheStats(context, totalEligibleClips = eligible)
+    }
+
+    fun removeInstalledExtension(id: String) {
+        LunaDynamicEffectRegistry.removeExtension(id)
+        ProxyEffectPreviewCache.invalidateAll()
+        _statusMessage.value = "Removed runtime effect extension"
+    }
+
+    suspend fun interpretXmlWithAi(
+        context: Context,
+        uri: Uri,
+        modelId: String,
+    ): Result<AiXmlInterpretResult> {
+        val appCtx = context.applicationContext
+        LunaDynamicEffectRegistry.init(appCtx)
+        val (fileName, rawText) = withContext(Dispatchers.IO) {
+            runCatching {
+                val name = VideoExportManager.queryDisplayName(appCtx, uri) ?: "preset.xml"
+                val maxBytes = 512 * 1024
+                val bytes = appCtx.contentResolver.openInputStream(uri)?.use { input ->
+                    val buf = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (total < maxBytes) {
+                        val read = input.read(chunk, 0, minOf(chunk.size, maxBytes - total))
+                        if (read <= 0) break
+                        buf.write(chunk, 0, read)
+                        total += read
+                    }
+                    buf.toByteArray()
+                } ?: ByteArray(0)
+                name to bytes.toString(java.nio.charset.StandardCharsets.UTF_8)
+            }.getOrElse { "preset.xml" to "" }
+        }
+        if (rawText.isBlank()) {
+            return Result.failure(IllegalArgumentException("Could not read XML file (empty or inaccessible)."))
+        }
+        val activeDur = activeClipAtPlayhead().timelineDurationMs().coerceAtLeast(1_000L)
+        return AiXmlPresetInterpreter.interpretXml(
+            fileName = fileName,
+            rawXmlText = rawText,
+            modelId = modelId,
+            clipDurationMs = activeDur,
+        )
+    }
+
+    fun applyAiXmlResult(context: Context, result: AiXmlInterpretResult): String {
+        val appCtx = context.applicationContext
+        LunaDynamicEffectRegistry.init(appCtx)
+        val installed = LunaDynamicEffectRegistry.registerAll(result.newExtensions)
+
+        val activeClip = activeClipAtPlayhead()
+        val spanStart = computeTrackSpans(_snapshot.value.clips, activeClip.trackIndex)
+            .firstOrNull { it.clip.id == activeClip.id }?.startMs ?: activeClip.timelineStartMs
+        val clipDur = activeClip.timelineDurationMs().coerceAtLeast(1_000L)
+        val totalTimeline = maxOf(totalTimelineDurationMs(), spanStart + clipDur, 1_000L)
+
+        var workingSnap = _snapshot.value
+        var appliedCcName: String? = null
+
+        val baseAm = result.baseAmResult
+        if (baseAm != null && baseAm.hasAnyValidEdits) {
+            val normalized = baseAm.preset.copy(
+                id = baseAm.preset.id.ifBlank { "ai_xml_${UUID.randomUUID().toString().take(8)}" },
+                name = result.presetName.ifBlank { baseAm.preset.name },
+                sourceType = "imported_xml",
+                folderName = "My CCs",
+            ).clamped()
+            viewModelScope.launch { repository.createPreset(normalized) }
+            val applyRes = XmlCcApplier.apply(
+                snapshot = workingSnap,
+                targetClipId = activeClip.id,
+                amResult = baseAm.copy(preset = normalized),
+                fileName = result.fileName,
+                fitToClip = _snapshot.value.fitPresetToClip,
+            )
+            if (applyRes.success && applyRes.updatedSnapshot != null) {
+                workingSnap = applyRes.updatedSnapshot
+                appliedCcName = normalized.name
+            }
+        } else if (result.ccAdjustments.isNotEmpty()) {
+            val cc = result.ccAdjustments
+            val synthesized = CcPreset(
+                id = "ai_xml_${UUID.randomUUID().toString().take(8)}",
+                name = result.presetName.ifBlank { "AI XML Look" },
+                fileName = result.fileName,
+                description = result.summary.take(180),
+                sourceType = "imported_xml",
+                presetFormat = "XML_CC",
+                ccVersion = "LUNA AI XML (${result.modelUsed})",
+                folderName = "My CCs",
+                tags = listOf("AI XML", "OpenRouter"),
+                brightness = (cc["brightness"] ?: 0f).toDouble(),
+                exposure = (cc["exposure"] ?: 0f).toDouble(),
+                contrast = (cc["contrast"] ?: 0f).toDouble(),
+                saturation = ((cc["saturation"] ?: 0f) + (cc["vibrance"] ?: 0f) * 0.45f).toDouble(),
+                hueShift = (cc["hue_shift"] ?: 0f).toDouble(),
+                temperature = (cc["temperature"] ?: 0f).toDouble(),
+                tint = (cc["tint"] ?: 0f).toDouble(),
+                highlights = (cc["highlights"] ?: 0f).toDouble(),
+                shadows = (cc["shadows"] ?: 0f).toDouble(),
+                vignetteIntensity = (cc["vignette"] ?: 0f).toDouble(),
+                glowIntensity = (cc["glow"] ?: 0f).toDouble(),
+                blurRadius = (cc["blur"] ?: 0f).toDouble(),
+                grainAmount = (cc["grain"] ?: 0f).toDouble(),
+                durationMs = clipDur,
+            ).clamped()
+            viewModelScope.launch { repository.createPreset(synthesized) }
+            val applyRes = XmlCcApplier.applyPreset(
+                snapshot = workingSnap,
+                targetClipId = activeClip.id,
+                preset = synthesized,
+                fileName = result.fileName,
+                fitToClip = _snapshot.value.fitPresetToClip,
+            )
+            if (applyRes.success && applyRes.updatedSnapshot != null) {
+                workingSnap = applyRes.updatedSnapshot
+                appliedCcName = synthesized.name
+            }
+            val hasExtraAdjust = listOf("whites", "blacks", "sharpen", "clarity", "brilliance", "fade").any { cc.containsKey(it) }
+            if (hasExtraAdjust) {
+                workingSnap = workingSnap.copy(
+                    clips = workingSnap.clips.map { clip ->
+                        if (clip.id != activeClip.id) clip
+                        else clip.copy(
+                            adjust = clip.adjust.copy(
+                                whites = ((cc["whites"] ?: 0f) * 50f).coerceIn(-50f, 50f),
+                                blacks = ((cc["blacks"] ?: 0f) * 50f).coerceIn(-50f, 50f),
+                                sharpen = ((cc["sharpen"] ?: 0f) * 100f).coerceIn(0f, 100f),
+                                clarity = ((cc["clarity"] ?: 0f) * 50f).coerceIn(-50f, 50f),
+                                brilliance = ((cc["brilliance"] ?: 0f) * 50f).coerceIn(-50f, 50f),
+                                fade = ((cc["fade"] ?: 0f) * 100f).coerceIn(0f, 100f),
+                            )
+                        )
+                    }
+                )
+            }
+        }
+
+        var addedFxCount = 0
+        if (result.effectLayers.isNotEmpty()) {
+            val existingSigs = workingSnap.effectLayers
+                .map { "${it.resolvedShaderKey().lowercase(java.util.Locale.US)}:${it.startMs}:${it.endMs}" }
+                .toMutableSet()
+            val newLayers = result.effectLayers.mapNotNull { planned ->
+                val sMs = (spanStart + planned.startMs).coerceIn(0L, (totalTimeline - 200L).coerceAtLeast(0L))
+                val rawEnd = if (planned.endMs > planned.startMs) spanStart + planned.endMs else spanStart + clipDur
+                val eMs = rawEnd.coerceIn(sMs + 200L, totalTimeline)
+                val sig = "${planned.shaderKey.lowercase(java.util.Locale.US)}:$sMs:$eMs"
+                if (!existingSigs.add(sig)) return@mapNotNull null
+                VideoEffectLayer(
+                    id = UUID.randomUUID().toString(),
+                    intensity = planned.intensity.coerceIn(0.05f, 1f),
+                    startMs = sMs,
+                    endMs = eMs,
+                    applyToAllVideos = true,
+                    name = planned.name.ifBlank { planned.shaderKey },
+                    shaderKey = planned.shaderKey,
+                    isEnabled = true,
+                    param1 = planned.p1.coerceIn(0f, 1f),
+                    param2 = planned.p2.coerceIn(0f, 1f),
+                    param3 = planned.p3.coerceIn(0f, 1f),
+                    param4 = planned.p4.coerceIn(0f, 1f),
+                    targetClipId = activeClip.id,
+                )
+            }
+            addedFxCount = newLayers.size
+            if (newLayers.isNotEmpty()) {
+                workingSnap = workingSnap.copy(effectLayers = workingSnap.effectLayers + newLayers)
+            }
+        }
+
+        if (result.speedMultiplier != null || result.transform != null) {
+            workingSnap = workingSnap.copy(
+                clips = workingSnap.clips.map { clip ->
+                    if (clip.id != activeClip.id) clip
+                    else {
+                        val nextSpeed = result.speedMultiplier?.let { spd ->
+                            SpeedSettings(mode = SpeedMode.NORMAL, normalSpeed = spd.coerceIn(0.1f, 4.0f))
+                        } ?: clip.speed
+                        val nextTransform = result.transform?.let { tr ->
+                            clip.transform.copy(
+                                zoomPercent = tr.zoomPercent?.coerceIn(100f, 320f) ?: clip.transform.zoomPercent,
+                                posX = tr.posX?.coerceIn(-1f, 1f) ?: clip.transform.posX,
+                                posY = tr.posY?.coerceIn(-1f, 1f) ?: clip.transform.posY,
+                                rotateDeg = tr.rotateDeg?.coerceIn(-360f, 360f) ?: clip.transform.rotateDeg,
+                            )
+                        } ?: clip.transform
+                        clip.copy(speed = nextSpeed, transform = nextTransform)
+                    }
+                }
+            )
+        }
+
+        mutate(pushHistory = true) { workingSnap }
+        ProxyEffectPreviewCache.invalidateAll()
+        saveProjectImmediately()
+
+        val parts = buildList {
+            if (appliedCcName != null) add("CC \"$appliedCcName\"")
+            if (addedFxCount > 0) add("$addedFxCount FX layer(s)")
+            if (installed.isNotEmpty()) add("${installed.size} new extension(s) installed")
+            if (result.speedMultiplier != null) add("Speed ${String.format(java.util.Locale.US, "%.2fx", result.speedMultiplier)}")
+            if (result.transform != null) add("Transform")
+        }
+        val msg = if (parts.isNotEmpty()) {
+            "Applied ${result.presetName}: ${parts.joinToString(" • ")}"
+        } else {
+            "Imported ${result.presetName} (${result.modelUsed})"
+        }
+        _statusMessage.value = msg
+        recordAmAssistantNotice(msg)
+        return msg
     }
 
     fun writeProjectZipToUri(context: Context, destUri: Uri) {
@@ -4137,12 +4498,37 @@ class StudioViewModel(
             applyNodeTimeslice()
             return null
         }
-        val spec = LunaEffectsCatalog.byShaderKey(shaderKey) ?: return null
         val total = totalTimelineDurationMs().coerceAtLeast(1_000L)
         val safeStart = startMs.coerceIn(0L, (total - 300L).coerceAtLeast(0L))
         val safeEnd = endMs.coerceIn(safeStart + 300L, total)
         val clampedIntensity = intensity.coerceIn(0.10f, 1.0f)
         val activeClip = activeClipAtPlayhead()
+
+        if (shaderKey.startsWith(DynamicEffectExtension.EXT_PREFIX)) {
+            val ext = LunaDynamicEffectRegistry.findByShaderKey(shaderKey) ?: return null
+            val layer = VideoEffectLayer(
+                id = UUID.randomUUID().toString(),
+                intensity = clampedIntensity,
+                startMs = safeStart,
+                endMs = safeEnd,
+                applyToAllVideos = true,
+                name = ext.name,
+                shaderKey = ext.shaderKey(),
+                isEnabled = true,
+                param1 = secondaryParam?.coerceIn(0f, 1f) ?: ext.defaultP1,
+                param2 = ext.defaultP2,
+                param3 = ext.defaultP3,
+                param4 = ext.defaultP4,
+                targetClipId = activeClip.id,
+            )
+            mutate { s -> s.copy(effectLayers = s.effectLayers + layer) }
+            ProxyEffectPreviewCache.invalidateClip(activeClip.id)
+            _selectedEffectId.value = layer.id
+            _statusMessage.value = "LUNA applied ${ext.name} (${(clampedIntensity * 100).toInt()}%)"
+            return layer.id
+        }
+
+        val spec = LunaEffectsCatalog.byShaderKey(shaderKey) ?: return null
         val layer = spec.createLayer(
             startMs = safeStart,
             endMs = safeEnd,
@@ -4278,6 +4664,7 @@ class StudioViewModel(
         }
         mutateClip(target.id) { it.copy(speed = updatedSpeed) }
         ProxyEffectPreviewCache.invalidateClip(target.id)
+        saveProjectImmediately()
         _statusMessage.value = "Updated clip speed"
     }
 

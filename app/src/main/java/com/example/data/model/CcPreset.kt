@@ -26,10 +26,36 @@ enum class CcSortMode(val label: String) {
 }
 
 @Serializable
+data class CubicBezierPoints(
+    val x1: Float = 0.25f,
+    val y1: Float = 0.1f,
+    val x2: Float = 0.25f,
+    val y2: Float = 1.0f,
+) {
+    fun evaluate(rawT: Float): Float {
+        val t = rawT.coerceIn(0f, 1f)
+        val p1x = x1.coerceIn(0f, 1f)
+        val p2x = x2.coerceIn(0f, 1f)
+        var u = t
+        for (i in 0 until 6) {
+            val inv = 1f - u
+            val x = 3f * inv * inv * u * p1x + 3f * inv * u * u * p2x + u * u * u
+            val dx = 3f * inv * inv * p1x + 6f * inv * u * (p2x - p1x) + 3f * u * u * (1f - p2x)
+            if (kotlin.math.abs(dx) < 1e-4f) break
+            u = (u - (x - t) / dx).coerceIn(0f, 1f)
+        }
+        val inv = 1f - u
+        return 3f * inv * inv * u * y1 + 3f * inv * u * u * y2 + u * u * u
+    }
+}
+
+@Serializable
 data class CcEffectKeyframe(
     val time01: Float,
     val value: Float,
     val easing: String = "linear",
+    val timeMs: Long? = null,
+    val bezier: CubicBezierPoints? = null,
 )
 
 @Serializable
@@ -97,6 +123,7 @@ data class CcPreset(
     val keyframesJson: String = "",
     val layersJson: String = "",
     val unsupportedEffects: List<String> = emptyList(),
+    val durationMs: Long = 0L,
     val folderName: String = "My CCs",
     val usageCount: Long = 0L,
     val createdAtMillis: Long = 0L,
@@ -126,6 +153,7 @@ data class CcPreset(
             lutData.isNotBlank() ||
             curvesJson.isNotBlank() ||
             hslJson.isNotBlank() ||
+            keyframesJson.isNotBlank() ||
             layersJson.isNotBlank()
 
     fun decodeCurves(): RgbCurvesSpec? = decodeCurves(curvesJson)
@@ -178,6 +206,7 @@ data class CcPreset(
         keyframesJson = keyframesJson.take(12_000),
         layersJson = layersJson.take(140_000),
         unsupportedEffects = unsupportedEffects.distinct().take(32).map { it.take(96) },
+        durationMs = durationMs.coerceAtLeast(0L),
         folderName = folderName.trim().take(48).ifEmpty { "My CCs" },
         usageCount = usageCount.coerceAtLeast(0L),
     )

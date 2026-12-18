@@ -93,9 +93,11 @@ private class LunaChainShaderProgram(
             return
         }
         val params = paramsProvider()
-        val timeMs = (presentationTimeUs / 1_000L).coerceAtLeast(0L)
+        val speedScale = params.previewSpeedFactor.coerceIn(0.1f, 20f).toDouble()
+        val effectiveTimeUs = (presentationTimeUs.toDouble() / speedScale).toLong().coerceAtLeast(0L)
+        val timeMs = (effectiveTimeUs / 1_000L).coerceAtLeast(0L)
         val timelineMs = (timeMs + params.timelineOffsetMs).coerceAtLeast(0L)
-        val tSec = presentationTimeUs / 1_000_000.0f
+        val tSec = (effectiveTimeUs / 1_000_000.0).toFloat()
 
         val layer = if (params.bypass) {
             null
@@ -187,6 +189,22 @@ private class LunaChainShaderProgram(
             "luma_fade" -> 30
             "particle_spark" -> 31
             "time_slice" -> 32
+            "wave_warp" -> 33
+            "turbulent_displace" -> 34
+            "pinch_bulge" -> 35
+            "swirl" -> 36
+            "directional_blur" -> 37
+            "oscillate" -> 38
+            "swing" -> 39
+            "kaleidoscope" -> 40
+            "pixelate" -> 41
+            "posterize" -> 42
+            "threshold" -> 43
+            "invert_color" -> 44
+            "scanlines_crt" -> 45
+            "colorize" -> 46
+            "lens_distortion" -> 47
+            "flicker_strobe" -> 48
             else -> 0
         }
 
@@ -225,6 +243,27 @@ float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
+}
+
+float noise2d(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i);
+    float b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0));
+    float d = hash12(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+vec2 mirrorUv(vec2 p) {
+    vec2 m = fract(p * 0.5) * 2.0;
+    return 1.0 - abs(m - 1.0);
+}
+
+vec3 hueToRgb(float h) {
+    vec3 rgb = clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+    return rgb * rgb * (3.0 - 2.0 * rgb);
 }
 
 void main() {
@@ -278,7 +317,76 @@ void main() {
     } else if (uCode == 26) { // Kinetic Shake
         float amp = uP1 * 0.035 * fxI;
         float spd = 4.0 + uP2 * 18.0;
-        sUv += vec2(sin(uTimeSec * spd), cos(uTimeSec * spd * 1.37)) * amp;
+        sUv = mirrorUv(sUv + vec2(sin(uTimeSec * spd), cos(uTimeSec * spd * 1.37)) * amp);
+    } else if (uCode == 33) { // Wave Warp (uP1=Magnitude, uP2=Spacing, uP3=Angle, uP4=Speed)
+        float ang = uP3 * 6.28318;
+        vec2 axis = vec2(cos(ang), sin(ang));
+        vec2 perp = vec2(-axis.y, axis.x);
+        float freq = 4.0 + uP2 * 28.0;
+        float spd = 1.5 + uP4 * 10.0;
+        float amp = (0.006 + uP1 * 0.065) * fxI;
+        float wave = sin(dot(sUv - 0.5, axis) * freq + uTimeSec * spd);
+        sUv = mirrorUv(sUv + perp * wave * amp);
+    } else if (uCode == 34) { // Turbulent Displace (uP1=Strength, uP2=Scale, uP3=Evolution)
+        float scale = 3.0 + uP2 * 14.0;
+        float evo = uTimeSec * (0.4 + uP3 * 3.0);
+        float nx = noise2d(sUv * scale + vec2(evo, 1.7)) - 0.5;
+        float ny = noise2d(sUv * scale + vec2(4.2, -evo)) - 0.5;
+        float amp = (0.008 + uP1 * 0.08) * fxI;
+        sUv = mirrorUv(sUv + vec2(nx, ny) * amp);
+    } else if (uCode == 35) { // Pinch / Bulge (uP1<0.5 pinch, >0.5 bulge, uP2=Radius)
+        vec2 d = sUv - 0.5;
+        float dist = length(d);
+        float rad = 0.20 + uP2 * 0.65;
+        if (dist < rad && dist > 0.0001) {
+            float pct = dist / rad;
+            float strength = (uP1 - 0.5) * 1.8 * fxI;
+            float factor = strength >= 0.0 ? mix(1.0, pow(pct, 1.0 + strength), 1.0 - pct) : mix(1.0, pow(pct, 1.0 / (1.0 - strength)), 1.0 - pct);
+            sUv = 0.5 + d * factor;
+        }
+    } else if (uCode == 36) { // Swirl / Twirl (uP1=Strength, uP2=Radius)
+        vec2 d = sUv - 0.5;
+        float dist = length(d);
+        float rad = 0.22 + uP2 * 0.68;
+        if (dist < rad) {
+            float pct = (rad - dist) / rad;
+            float theta = pct * pct * (uP1 * 2.0 - 0.2) * 5.0 * fxI;
+            float cs = cos(theta);
+            float sn = sin(theta);
+            sUv = 0.5 + vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+        }
+    } else if (uCode == 38) { // Oscillate (uP1=Magnitude, uP2=Frequency, uP3=Angle)
+        float ang = uP3 * 6.28318;
+        float freq = 1.0 + uP2 * 10.0;
+        float mag = (0.01 + uP1 * 0.14) * fxI;
+        vec2 off = vec2(cos(ang), sin(ang)) * sin(uTimeSec * freq * 6.28318 * 0.25) * mag;
+        sUv = mirrorUv(sUv + off);
+    } else if (uCode == 39) { // Swing (uP1=Angle, uP2=Frequency)
+        float freq = 0.6 + uP2 * 5.0;
+        float maxAng = (0.05 + uP1 * 0.55) * fxI;
+        float theta = sin(uTimeSec * freq * 6.28318 * 0.25) * maxAng;
+        vec2 d = sUv - 0.5;
+        float cs = cos(theta);
+        float sn = sin(theta);
+        sUv = mirrorUv(0.5 + vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs));
+    } else if (uCode == 40) { // Kaleidoscope (uP1=Segments, uP2=Rotate)
+        float segs = 3.0 + floor(uP1 * 9.0 + 0.5);
+        vec2 d = sUv - 0.5;
+        float r = length(d);
+        float a = (r > 0.0001 ? atan(d.y, d.x) : 0.0) + uP2 * 6.28318 + uTimeSec * 0.25;
+        float sector = 6.28318 / segs;
+        a = mod(a, sector);
+        a = abs(a - sector * 0.5);
+        vec2 kUv = 0.5 + vec2(cos(a), sin(a)) * r;
+        sUv = mix(sUv, mirrorUv(kUv), fxI);
+    } else if (uCode == 41) { // Pixelate / Mosaic (uP1=BlockSize)
+        float cells = mix(140.0, 14.0, clamp(uP1 * fxI, 0.0, 0.96));
+        sUv = (floor(sUv * cells) + 0.5) / cells;
+    } else if (uCode == 47) { // Lens Distortion (uP1<0.5 pincushion, >0.5 barrel)
+        vec2 d = sUv - 0.5;
+        float r2 = dot(d, d);
+        float k = (uP1 - 0.5) * 2.2 * fxI;
+        sUv = mirrorUv(0.5 + d * (1.0 + k * r2));
     }
 
     vec4 base = texture2D(uTexSampler, clamp(sUv, 0.001, 0.999));
@@ -422,6 +530,44 @@ void main() {
         float idx = floor(clamp(uv.x, 0.0, 0.999) * slices);
         float lag = ((idx / max(slices, 1.0)) - 0.5) * (0.02 + uP2 * 0.05) * fxI;
         color = mix(color, texture2D(uTexSampler, clamp(uv + vec2(lag, 0.0), 0.001, 0.999)).rgb, fxI);
+    } else if (uCode == 37) { // Directional / Motion Blur (uP1=Strength, uP2=Angle)
+        float ang = uP2 * 6.28318;
+        vec2 dir = vec2(cos(ang), sin(ang)) * (0.004 + uP1 * 0.035) * fxI;
+        vec3 acc = color;
+        for (int i = -3; i <= 3; i++) {
+            if (i != 0) {
+                float w = float(i) / 3.0;
+                acc += texture2D(uTexSampler, clamp(sUv + dir * w, 0.001, 0.999)).rgb;
+            }
+        }
+        color = acc / 7.0;
+    } else if (uCode == 42) { // Posterize (uP1=Levels)
+        float levels = mix(14.0, 2.0, clamp(uP1, 0.0, 1.0));
+        vec3 q = floor(color * levels + 0.5) / levels;
+        color = mix(color, q, fxI);
+    } else if (uCode == 43) { // Threshold (uP1=Cutoff)
+        float luma = dot(color, vec3(0.299, 0.587, 0.114));
+        float bw = step(clamp(uP1, 0.05, 0.95), luma);
+        color = mix(color, vec3(bw), fxI);
+    } else if (uCode == 44) { // Invert Color
+        color = mix(color, 1.0 - color, fxI);
+    } else if (uCode == 45) { // Scanlines / CRT (uP1=Density, uP2=Contrast)
+        float lines = 80.0 + uP1 * 260.0;
+        float scan = 0.5 + 0.5 * sin(uv.y * lines + uTimeSec * 4.0);
+        float darken = mix(1.0, 0.55 + 0.45 * scan, (0.35 + uP2 * 0.65) * fxI);
+        float sep = 0.0025 * fxI;
+        float rC = texture2D(uTexSampler, clamp(sUv + vec2(sep, 0.0), 0.001, 0.999)).r;
+        float bC = texture2D(uTexSampler, clamp(sUv - vec2(sep, 0.0), 0.001, 0.999)).b;
+        color = vec3(rC, color.g, bC) * darken;
+    } else if (uCode == 46) { // Colorize / Hot Color (uP1=Hue, uP2=Saturation)
+        float luma = dot(color, vec3(0.299, 0.587, 0.114));
+        vec3 tint = mix(vec3(1.0), hueToRgb(uP1), clamp(0.25 + uP2 * 0.75, 0.0, 1.0));
+        color = mix(color, clamp(tint * luma * 1.35, 0.0, 1.0), fxI);
+    } else if (uCode == 48) { // Flicker / Exposure Strobe (uP1=Amount, uP2=Speed)
+        float spd = 8.0 + uP2 * 40.0;
+        float fl = 0.5 + 0.5 * sin(uTimeSec * spd);
+        float boost = mix(1.0 - 0.35 * uP1 * fxI, 1.0 + 0.85 * uP1 * fxI, fl);
+        color = clamp(color * boost, 0.0, 1.0);
     }
 
     gl_FragColor = vec4(clamp(color, 0.0, 1.0) * alpha, alpha);

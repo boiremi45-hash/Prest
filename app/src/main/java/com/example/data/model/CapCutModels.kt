@@ -92,18 +92,24 @@ enum class EasingGraph(val label: String) {
         }
     }
 
-    private fun cubicBezierY(t: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float): Float {
-        // Solve X(u) = t with 6 Newton/bisection steps, then evaluate Y(u)
-        var u = t
-        for (i in 0 until 6) {
+    private fun cubicBezierY(t: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float): Float =
+        evalCubicBezier(t, p1x, p1y, p2x, p2y)
+
+    companion object {
+        fun evalCubicBezier(t: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float): Float {
+            val safeP1x = p1x.coerceIn(0f, 1f)
+            val safeP2x = p2x.coerceIn(0f, 1f)
+            var u = t.coerceIn(0f, 1f)
+            for (i in 0 until 6) {
+                val inv = 1f - u
+                val x = 3f * inv * inv * u * safeP1x + 3f * inv * u * u * safeP2x + u * u * u
+                val dx = 3f * inv * inv * safeP1x + 6f * inv * u * (safeP2x - safeP1x) + 3f * u * u * (1f - safeP2x)
+                if (abs(dx) < 1e-4f) break
+                u = (u - (x - t) / dx).coerceIn(0f, 1f)
+            }
             val inv = 1f - u
-            val x = 3f * inv * inv * u * p1x + 3f * inv * u * u * p2x + u * u * u
-            val dx = 3f * inv * inv * p1x + 6f * inv * u * (p2x - p1x) + 3f * u * u * (1f - p2x)
-            if (abs(dx) < 1e-4f) break
-            u = (u - (x - t) / dx).coerceIn(0f, 1f)
+            return 3f * inv * inv * u * p1y + 3f * inv * u * u * p2y + u * u * u
         }
-        val inv = 1f - u
-        return 3f * inv * inv * u * p1y + 3f * inv * u * u * p2y + u * u * u
     }
 }
 
@@ -112,6 +118,10 @@ data class KeyframeNode(
     val id: String = UUID.randomUUID().toString(),
     val timeMs: Long,
     val easingToNext: EasingGraph = EasingGraph.LINEAR,
+    val bezierX1: Float? = null,
+    val bezierY1: Float? = null,
+    val bezierX2: Float? = null,
+    val bezierY2: Float? = null,
     val posX: Float = 0f,
     val posY: Float = 0f,
     val zoomPercent: Float = 100f,
@@ -178,7 +188,11 @@ object KeyframeEvaluator {
             if (localTimeMs in a.timeMs..b.timeMs) {
                 val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
                 val rawT = (localTimeMs - a.timeMs) / span
-                val e = a.easingToNext.evaluate(rawT)
+                val e = if (a.bezierX1 != null && a.bezierY1 != null && a.bezierX2 != null && a.bezierY2 != null) {
+                    EasingGraph.evalCubicBezier(rawT, a.bezierX1, a.bezierY1, a.bezierX2, a.bezierY2)
+                } else {
+                    a.easingToNext.evaluate(rawT)
+                }
                 fun lerpIfChanged(v0: Float, v1: Float): Float =
                     if (abs(v1 - v0) < 0.0001f) v0 else v0 + (v1 - v0) * e
                 return EvaluatedTransformState(
