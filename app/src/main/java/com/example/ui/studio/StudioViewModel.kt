@@ -301,6 +301,7 @@ class StudioViewModel(
     fun clearStatusMessage() { _statusMessage.value = null }
     fun postStatusMessage(message: String) { _statusMessage.value = message }
     fun toggleBypass() { _bypassEffects.value = !_bypassEffects.value }
+    fun setBypassEffects(bypass: Boolean) { _bypassEffects.value = bypass }
 
     fun toggleCcEnabled() {
         val next = !_snapshot.value.ccEnabled
@@ -4809,6 +4810,63 @@ class StudioViewModel(
                 },
             )
         }
+    }
+
+    fun applyFfxPreset(
+        preset: com.example.domain.ffx.FfxPreset,
+        applyToAllClips: Boolean = false,
+    ) {
+        val snap = _snapshot.value
+        val targetId = activeClipAtPlayhead().id
+        val updatedClips = snap.clips.map { clip ->
+            if (applyToAllClips || clip.id == targetId) {
+                com.example.domain.ffx.FfxApplier.applyToClip(clip, preset)
+            } else {
+                clip
+            }
+        }
+        mutate(pushHistory = true) { s -> s.copy(clips = updatedClips) }
+        if (applyToAllClips) {
+            updatedClips.forEach { ProxyEffectPreviewCache.invalidateClip(it.id) }
+        } else {
+            ProxyEffectPreviewCache.invalidateClip(targetId)
+        }
+        _statusMessage.value = if (applyToAllClips) {
+            "Applied FFX '${preset.name}' to all clips"
+        } else {
+            "Applied FFX '${preset.name}' (${preset.type.badge})"
+        }
+        saveProjectImmediately()
+    }
+
+    fun updateActiveClipFfxPreset(preset: com.example.domain.ffx.FfxPreset) {
+        val targetId = activeClipAtPlayhead().id
+        mutate(pushHistory = false) { s ->
+            s.copy(
+                clips = s.clips.map { clip ->
+                    if (clip.id == targetId) {
+                        com.example.domain.ffx.FfxApplier.applyToClip(clip, preset)
+                    } else {
+                        clip
+                    }
+                }
+            )
+        }
+        ProxyEffectPreviewCache.invalidateClip(targetId)
+    }
+
+    fun removeFfxFromActiveClip() {
+        val targetId = activeClipAtPlayhead().id
+        mutate(pushHistory = true) { s ->
+            s.copy(
+                clips = s.clips.map { clip ->
+                    if (clip.id == targetId) com.example.domain.ffx.FfxApplier.removeFromClip(clip) else clip
+                }
+            )
+        }
+        ProxyEffectPreviewCache.invalidateClip(targetId)
+        _statusMessage.value = "Removed FFX preset from clip"
+        saveProjectImmediately()
     }
 
     companion object {

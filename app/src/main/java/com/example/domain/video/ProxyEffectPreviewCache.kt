@@ -254,17 +254,20 @@ object ProxyEffectPreviewCache {
             clip.animation.outType != ClipAnimationType.NONE ||
             clip.animation.comboType != ClipAnimationType.NONE
 
+        val hasFfx = clip.ffxPreset?.hasAnyActiveVisualWork() == true
+
         val hasAnyWork = hasNodeTs || hasCapCutGhost || overlappingEffects.isNotEmpty() ||
-            localTransitions.isNotEmpty() || hasPreset || hasClipFx
+            localTransitions.isNotEmpty() || hasPreset || hasClipFx || hasFfx
         if (!hasAnyWork && !includeUnmodifiedClips) {
             return null
         }
 
         val speedFactor = clip.speed.effectiveSpeedMultiplier().coerceIn(0.1f, 20f)
         val sb = StringBuilder()
-        sb.append("v6|").append(src).append('|')
+        sb.append("v7|").append(src).append('|')
             .append(clip.isReversed).append('|')
             .append(String.format(Locale.US, "%.4f", speedFactor)).append('|')
+            .append(clip.ffxPreset?.contentHash().orEmpty()).append('|')
             .append(clip.effectiveTrimStartMs()).append('|')
             .append(clip.effectiveTrimEndMs()).append('|')
             .append(proxyHeight).append('x').append(proxyFps).append('|')

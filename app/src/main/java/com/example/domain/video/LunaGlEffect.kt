@@ -104,6 +104,7 @@ data class LunaShaderParams(
     val fallbackCcPreset: CcPreset = CcPreset(),
     val fallbackCcIntensity: Float = 1f,
     val previewSpeedFactor: Float = 1f,
+    val ffxPreset: com.example.domain.ffx.FfxPreset? = null,
 )
 
 @UnstableApi

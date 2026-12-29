@@ -79,11 +79,19 @@ fun LibraryScreen(
     onExportXmlFile: (CcPreset) -> Unit,
     onDeletePreset: (String) -> Unit,
     onSeedStarterPack: () -> Unit,
+    ffxPresets: List<com.example.domain.ffx.FfxPreset> = com.example.domain.ffx.LunaFfxMyPack.presets,
+    activeFfxId: String? = null,
+    onOpenFfxImport: () -> Unit = {},
+    onToggleFfxEnabled: (com.example.domain.ffx.FfxPreset) -> Unit = {},
+    onEditFfxChain: (com.example.domain.ffx.FfxPreset) -> Unit = {},
+    onApplyFfxSelected: (com.example.domain.ffx.FfxPreset) -> Unit = {},
+    onApplyFfxAllClips: (com.example.domain.ffx.FfxPreset) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var sortMode by remember { mutableStateOf(CcSortMode.RECENT) }
+    var showMyPackTab by remember { mutableStateOf(true) }
 
     val allCcs = (presetsState as? UiState.Success)?.data.orEmpty()
     val myCcsCount = remember(allCcs) { allCcs.count { it.isUserCc() } }
@@ -125,17 +133,12 @@ fun LibraryScreen(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
-                        text = "LUNA CC Vault",
+                        text = "LUNA Presets",
                         style = MaterialTheme.typography.headlineSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    val countText = when (presetsState) {
-                        is UiState.Success -> "My CCs ($myCcsCount) • ${presetsState.data.size} total"
-                        is UiState.Loading -> "Loading CC vault..."
-                        is UiState.Error -> "Could not load CCs"
-                    }
                     Text(
-                        text = countText,
+                        text = "${ffxPresets.size} FFX presets • $myCcsCount XML/LUT CCs",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -146,39 +149,124 @@ fun LibraryScreen(
                 onClick = onImportCcClick,
                 shape = RoundedCornerShape(50),
                 border = androidx.compose.foundation.BorderStroke(1.dp, LunaMint.copy(alpha = 0.7f)),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 modifier = Modifier.testTag("import_cc_button"),
             ) {
                 Icon(
                     imageVector = Icons.Filled.FileUpload,
                     contentDescription = null,
                     tint = LunaMint,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = stringResource(R.string.import_cc),
+                    text = "XML CC",
                     color = LunaMint,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // TWO BIG TOP BUTTONS: My Pack (28 Presets) & Import New FFX - Let AI Read It
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Button(
+                onClick = { showMyPackTab = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (showMyPackTab) LunaMint else ObsidianSurfaceContainer,
+                    contentColor = if (showMyPackTab) ObsidianBackground else Color.White,
+                ),
+                shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ffx_my_pack_button"),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "My Pack",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    )
+                    Text(
+                        text = "${ffxPresets.size} Presets Inside",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+
+            Button(
+                onClick = onOpenFfxImport,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CyberCyan.copy(alpha = 0.22f),
+                    contentColor = CyberCyan,
+                ),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CyberCyan.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(16.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ffx_import_ai_button"),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Import New FFX",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Let AI Read It",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilterChip(
+                selected = showMyPackTab,
+                onClick = { showMyPackTab = true },
+                label = { Text("My Pack (${ffxPresets.size})") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = LunaMintContainer,
+                    selectedLabelColor = LunaMint,
+                ),
+            )
+            FilterChip(
+                selected = !showMyPackTab,
+                onClick = { showMyPackTab = false },
+                label = { Text("XML & LUT Vault ($myCcsCount)") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CyberCyan.copy(alpha = 0.2f),
+                    selectedLabelColor = CyberCyan,
+                ),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             placeholder = {
                 Text(
-                    text = "Search XML CC, .cube LUT, or tag...",
+                    text = if (showMyPackTab) "Search FFX preset, Reverse, CC, Shake..." else "Search XML CC, .cube LUT, or tag...",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Filled.Search,
-                    contentDescription = "Search CCs",
+                    contentDescription = "Search presets",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
@@ -196,6 +284,20 @@ fun LibraryScreen(
         )
 
         Spacer(modifier = Modifier.height(8.dp))
+
+        if (showMyPackTab) {
+            com.example.ui.ffx.FfxMyPackList(
+                presets = ffxPresets,
+                activeFfxId = activeFfxId,
+                searchQuery = searchQuery,
+                onTogglePresetEnabled = onToggleFfxEnabled,
+                onOpenChainEditor = onEditFfxChain,
+                onApplySelected = onApplyFfxSelected,
+                onApplyAllClips = onApplyFfxAllClips,
+                modifier = Modifier.weight(1f),
+            )
+            return@Column
+        }
 
         // Sort Row: Recent / A-Z / Favourites
         Row(

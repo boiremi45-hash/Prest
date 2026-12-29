@@ -603,6 +603,7 @@ object VideoEffectsEngine {
             fallbackCcPreset = filterPreset,
             fallbackCcIntensity = fi,
             previewSpeedFactor = previewSpeedFactor,
+            ffxPreset = clip.ffxPreset,
         )
     }
 
@@ -716,6 +717,9 @@ object VideoEffectsEngine {
 
         // 3. Base Real-time Custom GLSL Multi-Shader (Adjust + Mask + Motion Blur + Animations + Transitions + Delay Glitch)
         pipeline.add(LunaGlEffect(shaderParamsProvider))
+
+        // 3a. LUNA FFX Preset Chain Shader (S_Sharpen, S_BlurMoCurves, S_Shake, S_Flicker, Twitch, Curves, Levels, Colour)
+        pipeline.add(FfxGlEffect(shaderParamsProvider))
 
         // 3b. Ordered top-to-bottom Effect Chain passes (built-in + AI-installed runtime extensions)
         effectLayers

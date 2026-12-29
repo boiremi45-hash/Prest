@@ -174,6 +174,21 @@ fun LunaApp() {
     LaunchedEffect(context) {
         com.example.domain.video.LunaDynamicEffectRegistry.init(context)
     }
+    val ffxRepo = remember(context) { com.example.domain.ffx.FfxRepository.getInstance(context) }
+    val ffxPresets by ffxRepo.allPresets.collectAsStateWithLifecycle()
+    val editorSnapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val editorSelectedClipId by viewModel.selectedClipId.collectAsStateWithLifecycle()
+    val editorPlayheadMs by viewModel.playheadMs.collectAsStateWithLifecycle()
+    val activeEditorClip = remember(editorSnapshot, editorSelectedClipId) {
+        editorSnapshot.clips.firstOrNull { it.id == editorSelectedClipId } ?: editorSnapshot.clips.firstOrNull()
+    }
+    val preRenderProgressState by viewModel.preRenderProgress.collectAsStateWithLifecycle()
+    var showFfxImportSheet by remember { mutableStateOf(false) }
+    var ffxImportState by remember {
+        mutableStateOf<com.example.ui.ffx.FfxImportUiState>(com.example.ui.ffx.FfxImportUiState.Idle)
+    }
+    var editingFfxPreset by remember { mutableStateOf<com.example.domain.ffx.FfxPreset?>(null) }
+    var editingFfxLiveOnClip by remember { mutableStateOf(false) }
     var showOpeningSplash by remember {
         mutableStateOf(enhancerCoordinator.consumeOpeningSplashForThisLaunch())
     }
@@ -277,6 +292,56 @@ fun LunaApp() {
                     applyLastToClip = goEditor,
                 ) {
                     if (goEditor) navigateTop(EditorRoute)
+                }
+            }
+        },
+    )
+
+    val ffxImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                showFfxImportSheet = true
+                ffxImportState = com.example.ui.ffx.FfxImportUiState.Reading
+                scope.launch {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            val resolver = context.contentResolver
+                            var name = "preset.ffx"
+                            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                if (c.moveToFirst()) {
+                                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                    if (idx >= 0) name = c.getString(idx) ?: name
+                                }
+                            }
+                            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                            if (name.lowercase(java.util.Locale.US).endsWith(".zip") ||
+                                (bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte())
+                            ) {
+                                com.example.domain.ffx.FfxBinaryParser.parseZipBytes(bytes)
+                            } else {
+                                com.example.domain.ffx.FfxBinaryParser.parseBytes(bytes, name)
+                            }
+                        }.getOrElse {
+                            com.example.domain.ffx.FfxParseResult.Error(
+                                com.example.domain.ffx.FfxBinaryParser.UNREADABLE_MESSAGE
+                            )
+                        }
+                    }
+                    ffxImportState = when (result) {
+                        is com.example.domain.ffx.FfxParseResult.Success ->
+                            com.example.ui.ffx.FfxImportUiState.Parsed(result.preset, result.warnings)
+                        is com.example.domain.ffx.FfxParseResult.BatchSuccess -> {
+                            result.presets.forEach { ffxRepo.saveImportedPreset(it) }
+                            com.example.ui.ffx.FfxImportUiState.Parsed(
+                                preset = result.presets.first(),
+                                batchCount = result.presets.size,
+                                failedNames = result.failedFiles.map { it.first },
+                            )
+                        }
+                        is com.example.domain.ffx.FfxParseResult.Error ->
+                            com.example.ui.ffx.FfxImportUiState.Failed(result.message)
+                    }
                 }
             }
         },
@@ -513,6 +578,35 @@ fun LunaApp() {
                             },
                             onDeletePreset = { viewModel.deletePreset(it) },
                             onSeedStarterPack = { viewModel.seedStarterPackIfEmpty() },
+                            ffxPresets = ffxPresets,
+                            activeFfxId = activeEditorClip?.ffxPreset?.id,
+                            onOpenFfxImport = {
+                                ffxImportState = com.example.ui.ffx.FfxImportUiState.Idle
+                                showFfxImportSheet = true
+                            },
+                            onToggleFfxEnabled = { preset ->
+                                val toggled = preset.copy(isEnabled = !preset.isEnabled)
+                                ffxRepo.updatePreset(toggled)
+                                if (activeEditorClip?.ffxPreset?.id == toggled.id) {
+                                    viewModel.updateActiveClipFfxPreset(toggled)
+                                }
+                            },
+                            onEditFfxChain = { preset ->
+                                editingFfxPreset = preset
+                                editingFfxLiveOnClip = (activeEditorClip?.ffxPreset?.id == preset.id)
+                            },
+                            onApplyFfxSelected = { preset ->
+                                viewModel.applyFfxPreset(preset, applyToAllClips = false)
+                                editingFfxPreset = preset
+                                editingFfxLiveOnClip = true
+                                navigateTop(EditorRoute)
+                            },
+                            onApplyFfxAllClips = { preset ->
+                                viewModel.applyFfxPreset(preset, applyToAllClips = true)
+                                editingFfxPreset = preset
+                                editingFfxLiveOnClip = true
+                                navigateTop(EditorRoute)
+                            },
                         )
                     }
 
@@ -593,6 +687,30 @@ fun LunaApp() {
         }
         }
 
+        if (!showOpeningSplash && isInEditor && activeEditorClip?.ffxPreset != null) {
+            val activeFfx = activeEditorClip.ffxPreset!!
+            Surface(
+                color = LunaMintContainer,
+                shape = RoundedCornerShape(50),
+                border = androidx.compose.foundation.BorderStroke(1.dp, LunaMint.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 54.dp, end = 12.dp)
+                    .clickable {
+                        editingFfxPreset = activeFfx
+                        editingFfxLiveOnClip = true
+                    }
+                    .testTag("editor_ffx_chain_pill"),
+            ) {
+                Text(
+                    text = "FFX: ${activeFfx.type.badge}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LunaMint,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
+
         if (!showOpeningSplash && (isInHome || isInEditor)) {
             LunaFloatingAssistantOverlay(
                 viewModel = viewModel,
@@ -621,6 +739,83 @@ fun LunaApp() {
                 showCreateProjectDialog = false
                 viewModel.createNewProject(title, aspect, res, fps)
                 navigateTop(EditorRoute)
+            },
+        )
+    }
+
+    if (showFfxImportSheet) {
+        com.example.ui.ffx.FfxImportSheet(
+            state = ffxImportState,
+            onPickFileClick = {
+                ffxImportLauncher.launch(arrayOf("*/*"))
+            },
+            onPresetEdited = { updated ->
+                val cur = ffxImportState
+                if (cur is com.example.ui.ffx.FfxImportUiState.Parsed) {
+                    ffxImportState = cur.copy(preset = updated)
+                }
+            },
+            onSaveToMyPack = { preset ->
+                ffxRepo.saveImportedPreset(preset)
+                viewModel.postStatusMessage("Saved '${preset.name}' to My Pack")
+            },
+            onApplySelected = { preset ->
+                ffxRepo.saveImportedPreset(preset)
+                viewModel.applyFfxPreset(preset, applyToAllClips = false)
+                showFfxImportSheet = false
+                editingFfxPreset = preset
+                editingFfxLiveOnClip = true
+                navigateTop(EditorRoute)
+            },
+            onApplyAllClips = { preset ->
+                ffxRepo.saveImportedPreset(preset)
+                viewModel.applyFfxPreset(preset, applyToAllClips = true)
+                showFfxImportSheet = false
+                editingFfxPreset = preset
+                editingFfxLiveOnClip = true
+                navigateTop(EditorRoute)
+            },
+            onDismiss = { showFfxImportSheet = false },
+        )
+    }
+
+    editingFfxPreset?.let { sheetPreset ->
+        val totalMs = editorSnapshot.clips.sumOf { it.timelineDurationMs() }.coerceAtLeast(1_000L)
+        val playNorm = (editorPlayheadMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+        com.example.ui.ffx.FfxChainEditorSheet(
+            preset = sheetPreset,
+            playheadNorm = playNorm,
+            preRenderProgress = (preRenderProgressState.overallPercent / 100f).coerceIn(0f, 1f),
+            isPreRendering = preRenderProgressState.isRendering,
+            preRenderDone = preRenderProgressState.isFullyCached(),
+            onPresetUpdated = { updated ->
+                editingFfxPreset = updated
+                ffxRepo.updatePreset(updated)
+                if (editingFfxLiveOnClip) {
+                    viewModel.updateActiveClipFfxPreset(updated)
+                }
+            },
+            onApplySelected = { updated ->
+                viewModel.applyFfxPreset(updated, applyToAllClips = false)
+                editingFfxLiveOnClip = true
+                editingFfxPreset = null
+                navigateTop(EditorRoute)
+            },
+            onApplyAllClips = { updated ->
+                viewModel.applyFfxPreset(updated, applyToAllClips = true)
+                editingFfxLiveOnClip = true
+                editingFfxPreset = null
+                navigateTop(EditorRoute)
+            },
+            onBeforeAfterHoldChanged = { holding ->
+                viewModel.setBypassEffects(holding)
+            },
+            onPreRenderClick = {
+                viewModel.preRenderPreviewCache(context = context, includeAllClips = false, onlySelectedClip = true)
+            },
+            onDismiss = {
+                viewModel.setBypassEffects(false)
+                editingFfxPreset = null
             },
         )
     }
