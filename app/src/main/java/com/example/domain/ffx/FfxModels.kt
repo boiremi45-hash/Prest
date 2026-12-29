@@ -117,7 +117,26 @@ data class FfxEffectNode(
         newValueY: Float? = null,
     ): FfxEffectNode = copy(
         parameters = parameters.map { p ->
-            if (p.key == key) p.copy(value = newValue, valueY = newValueY ?: p.valueY) else p
+            if (p.key != key) {
+                p
+            } else {
+                val nextValueY = newValueY ?: p.valueY
+                val nextKfs = when {
+                    p.keyframes.isEmpty() -> emptyList()
+                    kotlin.math.abs(newValue) <= 0.0001f && (newValueY == null || kotlin.math.abs(newValueY) <= 0.0001f) -> emptyList()
+                    else -> {
+                        val delta = newValue - p.value
+                        val deltaY = nextValueY - p.valueY
+                        p.keyframes.map { kf ->
+                            kf.copy(
+                                value = (kf.value + delta).coerceIn(p.min, p.max),
+                                valueY = (kf.valueY + deltaY).coerceIn(p.min, p.max),
+                            )
+                        }
+                    }
+                }
+                p.copy(value = newValue, valueY = nextValueY, keyframes = nextKfs)
+            }
         }
     )
 

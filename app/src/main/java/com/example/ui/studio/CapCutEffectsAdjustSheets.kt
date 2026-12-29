@@ -345,10 +345,21 @@ fun EffectsToolSheet(
                         .testTag("fx_${spec.shaderKey}"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    LunaProceduralEffectThumbnail(
-                        spec = spec,
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(LunaMint.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = spec.name.take(2).uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LunaMint,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = spec.name,

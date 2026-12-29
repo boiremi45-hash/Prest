@@ -80,7 +80,6 @@ import com.example.domain.enhancer.EnhancerComputeMode
 import com.example.domain.enhancer.LunaEnhancerCoordinator
 import com.example.domain.enhancer.SecureTokenStore
 import com.example.domain.enhancer.huggingface_config
-import com.example.domain.video.LunaDynamicEffectRegistry
 import com.example.domain.video.ProxyEffectPreviewCache
 import androidx.compose.ui.graphics.Brush
 import com.example.ui.assistant.OpenRouterModelPickerSheet
@@ -115,7 +114,6 @@ fun LunaSettingsScreen(
     val hasGeminiKey by coordinator.tokenStore.hasGeminiKey.collectAsStateWithLifecycle()
     val availableOrModels by OpenRouterClient.availableModels.collectAsStateWithLifecycle()
     val preRenderProgress by ProxyEffectPreviewCache.progressState.collectAsStateWithLifecycle()
-    val installedExtensions by LunaDynamicEffectRegistry.extensions.collectAsStateWithLifecycle()
     val isOpenRouterConfigured = remember { OpenRouterClient.isConfigured() }
 
     var showOpenRouterPicker by remember { mutableStateOf(false) }
@@ -124,7 +122,6 @@ fun LunaSettingsScreen(
     var openRouterResultSuccess by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
-        LunaDynamicEffectRegistry.init(context)
         ProxyEffectPreviewCache.refreshCacheStats(context)
     }
 
@@ -492,85 +489,6 @@ fun LunaSettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Clear Pre-render Cache")
-                    }
-                }
-            }
-
-            // Section Header: AI RUNTIME EFFECT EXTENSIONS
-            item {
-                Text(
-                    text = "AI RUNTIME EFFECT EXTENSIONS",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ElectricViolet,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-
-            item {
-                SettingsCard(
-                    title = "Installed Extensions (${installedExtensions.size})",
-                    subtitle = "Validated GPU shaders & composite recipes saved locally (no executable code)",
-                ) {
-                    if (installedExtensions.isEmpty()) {
-                        Text(
-                            text = "No AI extensions installed yet. Open the floating LUNA Assistant and tap \"AI Read XML\" to interpret an XML preset and automatically extend LUNA for unsupported effects.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            installedExtensions.forEach { ext ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(ObsidianSurfaceHigh)
-                                        .border(1.dp, OutlineSubtle, RoundedCornerShape(12.dp))
-                                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Extension,
-                                        contentDescription = null,
-                                        tint = ElectricViolet,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ext.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${ext.mode.label} • ${ext.matchedXmlIds.take(3).joinToString(", ").ifBlank { ext.shaderKey() }}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = CyberCyan,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            LunaDynamicEffectRegistry.removeExtension(ext.id)
-                                            ProxyEffectPreviewCache.invalidateAll()
-                                        },
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("settings_delete_ext_${ext.id}"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.DeleteOutline,
-                                            contentDescription = "Delete ${ext.name}",
-                                            tint = StudioAmber,
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }

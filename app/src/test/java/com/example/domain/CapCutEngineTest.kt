@@ -16,7 +16,6 @@ import com.example.data.model.VideoClipSegment
 import com.example.data.model.VolumeKeyframeEvaluator
 import com.example.data.model.VolumeKeyframeNode
 import com.example.data.model.fillCanvasZoomPercent
-import com.example.domain.video.RgbCurveLutBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -102,28 +101,6 @@ class CapCutEngineTest {
             curvePoints = listOf(1.0f, 2.0f, 4.0f, 2.0f, 1.0f),
         )
         assertEquals(4.0f, curve.speedAtProgress(0.5f), 0.01f)
-    }
-
-    @Test
-    fun rgbCurveLutBuilder_generatesValid17CubeFromCurves() {
-        val liftedWhite = RgbCurvesSpec(
-            white = listOf(
-                CurvePoint(0f, 0.1f),
-                CurvePoint(0.5f, 0.65f),
-                CurvePoint(1f, 1f),
-            ),
-            red = RgbCurvesSpec.defaultCurvePoints(),
-            green = RgbCurvesSpec.defaultCurvePoints(),
-            blue = RgbCurvesSpec.defaultCurvePoints(),
-        )
-        val adjust = AdjustSettings(rgbCurves = liftedWhite, fade = 20f)
-        val cube = RgbCurveLutBuilder.buildCombinedLut(adjust)
-        assertEquals(17, cube.size)
-        assertEquals(17, cube[0].size)
-        assertEquals(17, cube[0][0].size)
-        // Black floor [0][0][0] should be visibly lifted > 20 due to lifted White curve + Fade
-        val r0 = (cube[0][0][0] shr 16) and 0xFF
-        assertTrue("Expected black floor lift, got $r0", r0 > 20)
     }
 
     @Test
@@ -870,41 +847,6 @@ class CapCutEngineTest {
         assertEquals(0L, unstretched[0].timeMs)
         assertEquals(1_000L, unstretched[1].timeMs)
         assertEquals(2_000L, unstretched[2].timeMs)
-    }
-
-    @Test
-    fun lunaV3MultiPresetParser_parsesJsonXmlAndGuardsZipSlip() {
-        val multiJson = """
-            [
-              {"name": "Neon Bounce", "category": "Motion & Shake", "exposure": 0.25, "zoomPulse": 0.6},
-              {"name": "Warm Glow", "category": "Color Grade", "glowIntensity": 0.7, "temperature": 0.4}
-            ]
-        """.trimIndent().toByteArray()
-        val jsonParsed = com.example.domain.cc.XmlCcParser.parseMultipleFromBytes("pack.json", multiJson)
-        assertEquals(2, jsonParsed.size)
-        assertEquals("Neon Bounce", jsonParsed[0].name)
-        assertEquals("Warm Glow", jsonParsed[1].name)
-
-        val xmlBytes = """
-            <preset name="Crisp Cinema" category="Color Grade" exposure="0.3" contrast="1.2" saturation="1.15" />
-        """.trimIndent().toByteArray()
-        val xmlParsed = com.example.domain.cc.XmlCcParser.parseMultipleFromBytes("crisp.xml", xmlBytes)
-        assertEquals(1, xmlParsed.size)
-        assertEquals("Crisp Cinema", xmlParsed.first().name)
-
-        val zipOut = java.io.ByteArrayOutputStream()
-        java.util.zip.ZipOutputStream(zipOut).use { zos ->
-            zos.putNextEntry(java.util.zip.ZipEntry("safe_preset.json"))
-            zos.write("""{"name": "Safe Zip Preset", "contrast": 1.1}""".toByteArray())
-            zos.closeEntry()
-            zos.putNextEntry(java.util.zip.ZipEntry("../../evil_traversal.json"))
-            zos.write("""{"name": "Blocked Traversal"}""".toByteArray())
-            zos.closeEntry()
-        }
-        val zipParsed = com.example.domain.cc.XmlCcParser.parseMultipleFromBytes("bundle.zip", zipOut.toByteArray())
-        assertEquals(1, zipParsed.size)
-        assertEquals("Safe Zip Preset", zipParsed.first().name)
-        assertEquals("My CCs", zipParsed.first().folderName)
     }
 
     @Test

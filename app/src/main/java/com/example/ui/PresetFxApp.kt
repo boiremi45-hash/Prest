@@ -171,9 +171,6 @@ fun LunaApp() {
     val enhancerFeedback by enhancerCoordinator.statusFeedback.collectAsStateWithLifecycle()
     val enhancerSavedProjects by enhancerCoordinator.savedProjects.collectAsStateWithLifecycle()
     val enhancerAppSettings by enhancerCoordinator.appSettings.collectAsStateWithLifecycle()
-    LaunchedEffect(context) {
-        com.example.domain.video.LunaDynamicEffectRegistry.init(context)
-    }
     val ffxRepo = remember(context) { com.example.domain.ffx.FfxRepository.getInstance(context) }
     val ffxPresets by ffxRepo.allPresets.collectAsStateWithLifecycle()
     val editorSnapshot by viewModel.snapshot.collectAsStateWithLifecycle()
@@ -279,23 +276,7 @@ fun LunaApp() {
         )
     }
 
-    var shouldNavigateEditorOnImport by remember { mutableStateOf(false) }
-    val xmlCcImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-        onResult = { uris ->
-            val goEditor = shouldNavigateEditorOnImport
-            shouldNavigateEditorOnImport = false
-            if (uris.isNotEmpty()) {
-                viewModel.importXmlCcsFromUris(
-                    context = context,
-                    uris = uris,
-                    applyLastToClip = goEditor,
-                ) {
-                    if (goEditor) navigateTop(EditorRoute)
-                }
-            }
-        },
-    )
+    // Legacy XML CC import launcher removed — FFX Chain is the sole preset format.
 
     val ffxImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -347,17 +328,7 @@ fun LunaApp() {
         },
     )
 
-    var pendingCcShare by remember { mutableStateOf<CcPreset?>(null) }
-    val xmlCcSaveLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/xml"),
-        onResult = { destUri ->
-            val preset = pendingCcShare
-            pendingCcShare = null
-            if (destUri != null && preset != null) {
-                viewModel.writeXmlCcToUri(context, preset, destUri)
-            }
-        },
-    )
+    // Legacy XML CC save launcher removed — FFX Chain is the sole preset format.
 
     var pendingVideoSaveCopy by remember { mutableStateOf<ExportRecord?>(null) }
     val mp4SaveCopyLauncher = rememberLauncherForActivityResult(
@@ -512,8 +483,8 @@ fun LunaApp() {
                                 },
                                 onNavigateLibrary = { navigateTop(LibraryRoute) },
                                 onImportCcClick = {
-                                    shouldNavigateEditorOnImport = false
-                                    xmlCcImportLauncher.launch(arrayOf("*/*"))
+                                    ffxImportState = com.example.ui.ffx.FfxImportUiState.Idle
+                                    showFfxImportSheet = true
                                 },
                                 onOpenEnhancer = {
                                     navController.navigate(EnhancerRoute) { launchSingleTop = true }
@@ -531,14 +502,10 @@ fun LunaApp() {
                             viewModel = viewModel,
                             presetsState = presetsState,
                             onImportCc = {
-                                shouldNavigateEditorOnImport = false
-                                xmlCcImportLauncher.launch(arrayOf("*/*"))
+                                ffxImportState = com.example.ui.ffx.FfxImportUiState.Idle
+                                showFfxImportSheet = true
                             },
-                            onShareCcXml = { cc ->
-                                pendingCcShare = cc
-                                val cleanBase = cc.fileName.substringBeforeLast('.').ifBlank { "luna_cc" }
-                                xmlCcSaveLauncher.launch("$cleanBase.xml")
-                            },
+                            onShareCcXml = { },
                             onSaveCopyAs = { record ->
                                 pendingVideoSaveCopy = record
                                 mp4SaveCopyLauncher.launch(record.outputFileName)
@@ -561,23 +528,16 @@ fun LunaApp() {
                             presetsState = presetsState,
                             activePresetId = activePreset.id,
                             onImportCcClick = {
-                                shouldNavigateEditorOnImport = false
-                                xmlCcImportLauncher.launch(arrayOf("*/*"))
+                                ffxImportState = com.example.ui.ffx.FfxImportUiState.Idle
+                                showFfxImportSheet = true
                             },
-                            onApplyPreset = { preset ->
-                                viewModel.applyPreset(preset)
-                                navigateTop(EditorRoute)
-                            },
-                            onToggleFavorite = { viewModel.toggleFavorite(it) },
-                            onRenamePreset = { cc, newName -> viewModel.renameCcPreset(cc, newName) },
-                            onDuplicatePreset = { cc -> viewModel.duplicateCcPreset(cc) },
-                            onExportXmlFile = { preset ->
-                                pendingCcShare = preset
-                                val cleanBase = preset.fileName.substringBeforeLast('.').ifBlank { "luna_cc" }
-                                xmlCcSaveLauncher.launch("$cleanBase.xml")
-                            },
-                            onDeletePreset = { viewModel.deletePreset(it) },
-                            onSeedStarterPack = { viewModel.seedStarterPackIfEmpty() },
+                            onApplyPreset = { },
+                            onToggleFavorite = { },
+                            onRenamePreset = { _, _ -> },
+                            onDuplicatePreset = { },
+                            onExportXmlFile = { },
+                            onDeletePreset = { },
+                            onSeedStarterPack = { },
                             ffxPresets = ffxPresets,
                             activeFfxId = activeEditorClip?.ffxPreset?.id,
                             onOpenFfxImport = {
@@ -1351,6 +1311,9 @@ private fun EditorRouteHost(
         onMoveCcTrack = bindings.onMoveCcTrack,
         onTrimCcTrackEdge = bindings.onTrimCcTrackEdge,
         onDeleteCcTrack = bindings.onDeleteCcTrack,
+        onUpdateFfxPreset = viewModel::updateActiveClipFfxPreset,
+        onApplyFfxPreset = viewModel::applyFfxPreset,
+        onRemoveFfxPreset = viewModel::removeFfxFromActiveClip,
     )
 }
 

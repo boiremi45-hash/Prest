@@ -851,9 +851,11 @@ object LunaFfxMyPack {
             afterTintArgb = 0xFFF9A8D4L,
             afterAccentArgb = 0xFF93C5FDL,
             effects = listOf(
-                colourNode("es_mbl1", "Magic Bullet Looks", strength = 60f, contrast = -14f, note = "Magic Bullet Looks → LUNA Curves + Colour"),
+                colourNode("es_mbl1", "MB LookSuite3", strength = 60f, contrast = -14f, note = "MB LookSuite3 → LUNA Curves + Colour"),
                 sharpenNode("es_sh", amp = 0.30f, edgeThreshold = 0.28f, smallDetailSize = 1.8f, luma = 0.35f),
-                colourNode("es_mbl2", "Looks", strength = 100f, note = "Looks → LUNA Curves + Colour"),
+                colourNode("es_grad", "Color Gradient", strength = 45f, note = "4-Color Gradient → LUNA Split Tone"),
+                colourNode("es_math", "MathOps", strength = 50f, exposure = 0.08f, note = "S_MathOps → LUNA Exposure / Contrast"),
+                colourNode("es_hsl", "Hue Saturation", strength = 80f, saturation = -6f),
             ),
             curves = FfxCurvesConfig(
                 master = listOf(FfxCurvePoint(0f, 0.05f), FfxCurvePoint(0.25f, 0.29f), FfxCurvePoint(0.55f, 0.56f), FfxCurvePoint(0.85f, 0.82f), FfxCurvePoint(1f, 0.96f)),

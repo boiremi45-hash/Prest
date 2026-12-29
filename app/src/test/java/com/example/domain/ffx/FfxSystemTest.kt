@@ -172,6 +172,99 @@ class FfxSystemTest {
         assertTrue(node.parameters.any { it.label == "SuperAmount" && it.value == 42.0f })
     }
 
+    @Test
+    fun ffxEngine_enforcesFixedSixStageOrder() {
+        val sonheiReverse = LunaFfxMyPack.presets.first { it.id == "pack_sonhei_reverse" }
+        val scrambled = sonheiReverse.effects.reversed()
+        val ordered = FFXEngine.orderedChain(scrambled)
+        val ranks = ordered.map { FFXEngine.stageRank(it) }
+        assertEquals(ranks.sorted(), ranks)
+        assertEquals(FfxEngines.TWIXTOR, ordered.first().mappedLunaEngine)
+        assertEquals(FFXEngine.STAGE_TIME, FFXEngine.stageRank(ordered.first()))
+    }
+
+    @Test
+    fun ffxEngine_shakeOffsetFormulaAndZeroAmountAreExact() {
+        assertEquals(0f, FFXEngine.computeShakeOffset(timeSec = 0.5f, speed = 25f, amount = 0f), 0.0f)
+        val nonZero = FFXEngine.computeShakeOffset(timeSec = 0.25f, speed = 20f, amount = 150f)
+        assertEquals(kotlin.math.sin(0.25f * 20f) * 1.50f, nonZero, 0.0001f)
+
+        val sonheiShake = LunaFfxMyPack.presets.first { it.id == "pack_sonhei_main_shake" }
+        assertEquals(5, sonheiShake.effects.size)
+
+        // Zeroing Twitch amount & Shake amplitude must produce zero move and zero motion blur
+        val zeroedNodes = sonheiShake.effects.map { node ->
+            when (node.mappedLunaEngine) {
+                FfxEngines.TWITCH -> node.withParamUpdated("amount", 0f)
+                FfxEngines.SHAKE -> node.withParamUpdated("amplitude", 0f)
+                else -> node
+            }
+        }
+        val zeroUniforms = FFXEngine.evaluateFrame(chain = zeroedNodes, timeNorm = 0.4f, tSec = 1.2f)
+        assertEquals(0f, zeroUniforms.rawShakeOffsetX, 0.0001f)
+        assertEquals(0f, zeroUniforms.rawShakeOffsetY, 0.0001f)
+        assertEquals(0f, zeroUniforms.shiftXY[0], 0.0001f)
+        assertEquals(0f, zeroUniforms.shiftXY[1], 0.0001f)
+        assertEquals(0f, zeroUniforms.motionBlur, 0.0001f)
+    }
+
+    @Test
+    fun ffxEngine_blurMoCurvesShutterZeroProducesZeroBlurAndUsesHalfScale() {
+        assertEquals(0.50f, FFXEngine.MOTION_BLUR_STRENGTH_SCALE, 0.0001f)
+        val rev = LunaFfxMyPack.presets.first { it.id == "pack_sonhei_reverse" }
+        val bmcNode = rev.effects.first { it.mappedLunaEngine == FfxEngines.BLUR_MO_CURVES }
+        val shutterZero = listOf(bmcNode.withParamUpdated("shutter_duration", 0f))
+        val uniformsZero = FFXEngine.evaluateFrame(chain = shutterZero, timeNorm = 0.5f, tSec = 1.0f)
+        assertEquals(0f, uniformsZero.motionBlur, 0.0001f)
+
+        val uniformsOn = FFXEngine.evaluateFrame(
+            chain = listOf(bmcNode.withParamUpdated("shutter_duration", 1.0f)),
+            timeNorm = 0.5f,
+            tSec = 1.0f,
+        )
+        assertTrue("Expected subtle directional motion blur > 0 when shutter > 0", uniformsOn.motionBlur > 0f)
+        assertTrue("Expected capped subtle blur <= 0.125", uniformsOn.motionBlur <= 0.125f)
+    }
+
+    @Test
+    fun ffxEngine_twixtorReverseMapsZeroToLastFrame() {
+        val rev = LunaFfxMyPack.presets.first { it.id == "pack_sonhei_reverse" }
+        assertEquals(4_000L, FFXEngine.computeSourceTimeMs(0L, 4_000L, rev.effects, enableReverse = true))
+        assertEquals(0L, FFXEngine.computeSourceTimeMs(4_000L, 4_000L, rev.effects, enableReverse = true))
+        assertEquals(1_000L, FFXEngine.computeSourceTimeMs(1_000L, 4_000L, rev.effects, enableReverse = false))
+    }
+
+    @Test
+    fun enzoSmoothCc_containsAllFiveRealExtractedEffects() {
+        val enzo = LunaFfxMyPack.presets.first { it.id == "pack_enzo_smooth_cc" }
+        assertEquals(5, enzo.effects.size)
+        val names = enzo.effects.map { it.displayName }
+        assertTrue(names.any { it.contains("MB LookSuite3") })
+        assertTrue(names.any { it.contains("S_Sharpen") })
+        assertTrue(names.any { it.contains("Color Gradient") })
+        assertTrue(names.any { it.contains("MathOps") })
+        assertTrue(names.any { it.contains("Hue Saturation") })
+    }
+
+    @Test
+    fun ffxApplier_removeClearsFfxChainAndReturnsNeutralPassthrough() {
+        val rev = LunaFfxMyPack.presets.first { it.id == "pack_sonhei_reverse" }
+        val clip = VideoClipSegment(id = "c1", sourceUriString = "content://video/1")
+        val applied = FfxApplier.applyToClip(clip, rev)
+        assertTrue(applied.ffxChain.isNotEmpty())
+        assertTrue(applied.isReversed)
+
+        val removed = FfxApplier.removeFromClip(applied)
+        assertTrue(removed.ffxChain.isEmpty())
+        assertEquals(null, removed.ffxPreset)
+        assertFalse(removed.isReversed)
+
+        val neutral = FFXEngine.evaluateFrame(removed.ffxPreset, timeNorm = 0.5f, tSec = 1.0f)
+        assertTrue(neutral.isNeutralPassthrough)
+        assertEquals(1.0f, neutral.zoom, 0.0001f)
+        assertEquals(0f, neutral.motionBlur, 0.0001f)
+    }
+
     private fun buildSyntheticRifx(
         effectNames: List<String>,
         fnam: String,

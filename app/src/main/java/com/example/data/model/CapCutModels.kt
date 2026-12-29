@@ -1209,6 +1209,7 @@ data class VideoClipSegment(
     val ccPreset: CcPreset? = null,
     val ccIntensity: Float = 1.0f,
     val ffxPreset: com.example.domain.ffx.FfxPreset? = null,
+    val ffxChain: List<com.example.domain.ffx.FfxEffectNode> = emptyList(),
 ) {
     fun baseDurationMs(): Long = if (isFrozen) {
         freezeDurationMs.coerceAtLeast(500L)

@@ -254,30 +254,21 @@ object ProxyEffectPreviewCache {
             clip.animation.outType != ClipAnimationType.NONE ||
             clip.animation.comboType != ClipAnimationType.NONE
 
-        val hasFfx = clip.ffxPreset?.hasAnyActiveVisualWork() == true
-
-        val hasAnyWork = hasNodeTs || hasCapCutGhost || overlappingEffects.isNotEmpty() ||
-            localTransitions.isNotEmpty() || hasPreset || hasClipFx || hasFfx
-        if (!hasAnyWork && !includeUnmodifiedClips) {
+        val hasFfx = clip.ffxChain.any { it.enabled } || clip.ffxPreset?.hasAnyActiveVisualWork() == true
+        if (!hasFfx && !includeUnmodifiedClips) {
             return null
         }
 
         val speedFactor = clip.speed.effectiveSpeedMultiplier().coerceIn(0.1f, 20f)
+        val ffxSig = com.example.domain.ffx.FFXEngine.chainSignature(clip.ffxPreset, clip.ffxChain)
         val sb = StringBuilder()
-        sb.append("v7|").append(src).append('|')
+        sb.append("v8-ffx|").append(src).append('|')
             .append(clip.isReversed).append('|')
             .append(String.format(Locale.US, "%.4f", speedFactor)).append('|')
-            .append(clip.ffxPreset?.contentHash().orEmpty()).append('|')
+            .append(ffxSig).append('|')
             .append(clip.effectiveTrimStartMs()).append('|')
             .append(clip.effectiveTrimEndMs()).append('|')
             .append(proxyHeight).append('x').append(proxyFps).append('|')
-            .append(clip.adjust.hashCode()).append('|')
-            .append(clip.stabilize.name).append('|')
-            .append(clip.removeBackground).append('|').append(clip.depthAmount).append('|')
-            .append(clip.motionBlur.hashCode()).append('|')
-            .append(clip.mask.hashCode()).append('|')
-            .append(clip.animation.hashCode()).append('|')
-            .append(snapshot.ccEnabled).append(':')
             .append(effectiveCc?.id.orEmpty()).append(':')
             .append(effectiveCcInt).append(':')
             .append(effectiveCc?.brightness).append(':')
@@ -325,10 +316,7 @@ object ProxyEffectPreviewCache {
         }
         overlappingEffects.forEach { fx ->
             val key = fx.resolvedShaderKey()
-            val extHash = if (key.startsWith(DynamicEffectExtension.EXT_PREFIX)) {
-                LunaDynamicEffectRegistry.findByShaderKey(key)?.contentHash() ?: "missing"
-            } else ""
-            sb.append("fx:").append(key).append(':').append(extHash).append(':')
+            sb.append("fx:").append(key).append(':')
                 .append(fx.isEnabled).append(':')
                 .append(fx.applyToAllVideos).append(':')
                 .append((fx.startMs - spanStartMs).coerceAtLeast(0L)).append(':')

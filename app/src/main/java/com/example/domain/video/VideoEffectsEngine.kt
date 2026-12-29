@@ -27,7 +27,6 @@ import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.SingleColorLut
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextOverlay
 import androidx.media3.effect.TimestampWrapper
@@ -50,7 +49,7 @@ import com.example.data.model.VideoClipSegment
 import com.example.data.model.VideoEffectLayer
 import com.example.data.model.VolumeKeyframeEvaluator
 import com.example.data.model.VolumeKeyframeNode
-import com.example.domain.lut.CubeLutParser
+import com.example.domain.ffx.FFXEngine
 import com.example.ui.theme.lunaFontResIdFor
 import java.nio.ByteBuffer
 import kotlin.math.PI
@@ -224,104 +223,7 @@ object VideoEffectsEngine {
         return null
     }
 
-    private fun createClipMatrixTransformation(
-        activeClip: VideoClipSegment,
-        filterPreset: CcPreset,
-        filterIntensity: Float,
-        shaderParamsProvider: () -> LunaShaderParams,
-        includeClipTransformInGl: Boolean,
-        bones: List<RigBone>,
-        frameAspect: Float,
-    ): MatrixTransformation {
-        return MatrixTransformation { presentationTimeUs ->
-            val p = shaderParamsProvider()
-            val speedScale = p.previewSpeedFactor.coerceIn(0.1f, 20f).toDouble()
-            val effectiveUs = (presentationTimeUs.toDouble() / speedScale).toLong().coerceAtLeast(0L)
-            val timeMs = effectiveUs / 1_000L
-            val eval = KeyframeEvaluator.evaluate(
-                keyframes = p.keyframes,
-                localTimeMs = timeMs,
-                baseTransform = p.baseTransform,
-                baseOpacity = p.baseOpacity,
-                baseAdjust = p.adjust,
-                baseFilterIntensity = filterIntensity,
-            )
-            val matrix = Matrix()
-            val stabilizeZoom = when (activeClip.stabilize) {
-                StabilizeMode.OFF -> 1.0f
-                StabilizeMode.MINIMAL -> 1.06f
-                StabilizeMode.RECOMMENDED -> 1.12f
-                StabilizeMode.MOST_STABLE -> 1.20f
-            }
-
-            val tSec = effectiveUs / 1_000_000.0
-            val fxZoom = if (filterPreset.zoomPulse > 0.02) {
-                (filterPreset.zoomPulse * filterIntensity * 0.16).toFloat() *
-                    (0.5f + 0.5f * sin(tSec * 2.0 * PI * 1.25).toFloat())
-            } else 0f
-            val shake = (filterPreset.shakeIntensity * filterIntensity).toFloat()
-            val boneDelta = computeBoneTransformForItem(activeClip.id, p.bones.ifEmpty { bones })
-
-            val cutPunch = if (!p.bypass && p.cutFlashPunchOnStart && timeMs in 0L..55L) {
-                0.16f * (1f - timeMs / 55f).coerceIn(0f, 1f)
-            } else 0f
-
-            if (includeClipTransformInGl) {
-                val zoomScale = ((eval.zoomPercent / 100f).coerceIn(0.10f, 3.8f) + cutPunch) *
-                    activeClip.crop.scaleCrop * stabilizeZoom
-                val mirrorX = if (activeClip.transform.mirrorHorizontal) -1f else 1f
-                val flipY = if (activeClip.transform.flipVertical) -1f else 1f
-                val sxExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleXPercent / 100f).coerceIn(0.2f, 4f)
-                val syExtra = if (activeClip.transform.scaleXLinked) 1f else (activeClip.transform.scaleYPercent / 100f).coerceIn(0.2f, 4f)
-                val totalRot = eval.rotateDeg + activeClip.crop.rotateDeg + filterPreset.rotationDegrees.toFloat() + boneDelta.rotationDeg
-                val finalScaleX = (zoomScale + fxZoom + shake * 0.10f) * sxExtra * mirrorX
-                val finalScaleY = (zoomScale + fxZoom + shake * 0.10f) * syExtra * flipY
-
-                val (pvNdcX, pvNdcY) = pivotOffsetToNdc(activeClip.transform.pivotX, activeClip.transform.pivotY)
-                matrix.postTranslate(-pvNdcX, -pvNdcY)
-                matrix.postScale(finalScaleX, finalScaleY)
-                if (abs(totalRot) > 0.001f) {
-                    if (abs(frameAspect - 1f) > 0.001f) {
-                        matrix.postScale(frameAspect, 1f)
-                        matrix.postRotate(-totalRot)
-                        matrix.postScale(1f / frameAspect, 1f)
-                    } else {
-                        matrix.postRotate(-totalRot)
-                    }
-                }
-                matrix.postTranslate(pvNdcX, pvNdcY)
-
-                var tx = (eval.posX + boneDelta.offsetX).coerceIn(-1.5f, 1.5f)
-                var ty = (eval.posY + boneDelta.offsetY).coerceIn(-1.5f, 1.5f)
-                if (shake > 0.02f) {
-                    val amp = shake * 0.055f
-                    tx += (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
-                    ty += (sin(tSec * 29.0 + 1.1) * 0.6 + sin(tSec * 47.0) * 0.4).toFloat() * amp
-                }
-                matrix.postTranslate(tx, ty)
-            } else {
-                val previewGlScale = stabilizeZoom + fxZoom + cutPunch + shake * 0.10f
-                matrix.postScale(previewGlScale, previewGlScale)
-                if (abs(filterPreset.rotationDegrees) > 0.01) {
-                    val rot = filterPreset.rotationDegrees.toFloat()
-                    if (abs(frameAspect - 1f) > 0.001f) {
-                        matrix.postScale(frameAspect, 1f)
-                        matrix.postRotate(-rot)
-                        matrix.postScale(1f / frameAspect, 1f)
-                    } else {
-                        matrix.postRotate(-rot)
-                    }
-                }
-                if (shake > 0.02f) {
-                    val amp = shake * 0.055f
-                    val sx = (sin(tSec * 23.0) * 0.6 + sin(tSec * 41.0) * 0.4).toFloat() * amp
-                    val sy = (sin(tSec * 29.0 + 1.1) * 0.6 + sin(tSec * 47.0) * 0.4).toFloat() * amp
-                    matrix.postTranslate(sx, sy)
-                }
-            }
-            matrix
-        }
-    }
+    // Pixel transforms (Scale/Pan/Rotation/Shake/Motion Blur) are executed strictly by FFXEngine inside FfxGlEffect.
 
     fun buildPreviewEffects(
         context: Context,
@@ -367,19 +269,9 @@ object VideoEffectsEngine {
             )
         }
         if (isBakedProxy) {
-            val frameAspect = presAndAspect?.second ?: aspectPreset.ratio.coerceIn(0.3f, 3f)
             return listOfNotNull(
                 FrameDropEffect.createDefaultFrameDropEffect(safeProxyFps.toFloat()),
                 presAndAspect?.first ?: Presentation.createForHeight(safeProxyH),
-                createClipMatrixTransformation(
-                    activeClip = activeClip,
-                    filterPreset = CcPreset(),
-                    filterIntensity = 0f,
-                    shaderParamsProvider = shaderParamsProvider,
-                    includeClipTransformInGl = true,
-                    bones = bones,
-                    frameAspect = frameAspect,
-                ),
             )
         }
         return buildPipelineEffects(
@@ -604,6 +496,7 @@ object VideoEffectsEngine {
             fallbackCcIntensity = fi,
             previewSpeedFactor = previewSpeedFactor,
             ffxPreset = clip.ffxPreset,
+            ffxChain = FFXEngine.orderedChain(clip.ffxChain.ifEmpty { clip.ffxPreset?.effects.orEmpty() }),
         )
     }
 
@@ -677,98 +570,9 @@ object VideoEffectsEngine {
             }
         }
 
-        // 1. Keyframed + Stabilized + Crop + Bones + Filter MatrixTransformation
-        pipeline.add(
-            createClipMatrixTransformation(
-                activeClip = activeClip,
-                filterPreset = filterPreset,
-                filterIntensity = filterIntensity,
-                shaderParamsProvider = shaderParamsProvider,
-                includeClipTransformInGl = includeClipTransformInGl,
-                bones = bones,
-                frameAspect = resolvedFrameAspect,
-            )
-        )
-
-        // 2. Hardware 3D LUT for .cube Preset AND/OR RGB Curves + Highlights/Shadows/HSL/ColorWheel + XML CC Curves/HSL
-        val presetCube = if (ccEnabled && filterPreset.lutSize >= 2 && filterPreset.lutData.isNotBlank()) {
-            CubeLutParser.decodeToCubeArray(filterPreset.lutSize, filterPreset.lutData)
-        } else {
-            null
-        }
-        val effectiveLutAdjust = if (ccEnabled) {
-            RgbCurveLutBuilder.mergeCcTracksIntoAdjust(
-                adjust = adjust,
-                ccTracks = ccTracks,
-                fallbackCc = filterPreset,
-                fallbackIntensity = filterIntensity,
-            )
-        } else {
-            adjust
-        }
-        if (!RgbCurveLutBuilder.isNeutral(effectiveLutAdjust, presetCube)) {
-            val combinedCube = RgbCurveLutBuilder.buildCombinedLut(
-                adjust = effectiveLutAdjust,
-                baseCube = presetCube,
-                baseCubeIntensity = if (ccEnabled) filterIntensity.coerceIn(0f, 1f) else 0f,
-            )
-            pipeline.add(SingleColorLut.createFromCube(combinedCube))
-        }
-
-        // 3. Base Real-time Custom GLSL Multi-Shader (Adjust + Mask + Motion Blur + Animations + Transitions + Delay Glitch)
-        pipeline.add(LunaGlEffect(shaderParamsProvider))
-
-        // 3a. LUNA FFX Preset Chain Shader (S_Sharpen, S_BlurMoCurves, S_Shake, S_Flicker, Twitch, Curves, Levels, Colour)
+        // 1. SINGLE PIXEL ENGINE: FfxGlEffect backed by FFXEngine (fixed 6-stage order:
+        //    1. Time -> 2. Transform -> 3. Motion Blur -> 4. Shake/Twitch -> 5. Flicker -> 6. Colour)
         pipeline.add(FfxGlEffect(shaderParamsProvider))
-
-        // 3b. Ordered top-to-bottom Effect Chain passes (built-in + AI-installed runtime extensions)
-        effectLayers
-            .filter { fx ->
-                val key = fx.resolvedShaderKey()
-                fx.isEnabled && key.isNotBlank() && key != "delay_glitch" && key != "time_slice"
-            }
-            .forEach { fx ->
-                val key = fx.resolvedShaderKey()
-                if (key.startsWith(DynamicEffectExtension.EXT_PREFIX)) {
-                    val ext = LunaDynamicEffectRegistry.findByShaderKey(key)
-                    if (ext != null && ext.mode == DynamicEffectMode.CUSTOM_GLSL) {
-                        pipeline.add(DynamicCustomGlEffect(ext, layerId = fx.id, paramsProvider = shaderParamsProvider))
-                    } else if (ext != null) {
-                        val subLayers = ext.compositeLayers.ifEmpty {
-                            listOf(CompositeLayerTemplate(shaderKey = ext.fallbackShaderKey, intensity = ext.defaultIntensity))
-                        }
-                        subLayers.forEach { sub ->
-                            val subKey = sub.shaderKey.trim()
-                            if (subKey.isNotBlank() && !subKey.startsWith(DynamicEffectExtension.EXT_PREFIX)) {
-                                pipeline.add(
-                                    LunaChainGlEffect(
-                                        layerId = fx.id,
-                                        paramsProvider = {
-                                            val base = shaderParamsProvider()
-                                            base.copy(
-                                                effectLayers = base.effectLayers.map { item ->
-                                                    if (item.id == fx.id) {
-                                                        item.copy(
-                                                            shaderKey = subKey,
-                                                            intensity = (item.intensity * sub.intensity).coerceIn(0f, 1f),
-                                                            param1 = sub.p1.coerceIn(0f, 1f),
-                                                            param2 = sub.p2.coerceIn(0f, 1f),
-                                                            param3 = sub.p3.coerceIn(0f, 1f),
-                                                            param4 = sub.p4.coerceIn(0f, 1f),
-                                                        )
-                                                    } else item
-                                                }
-                                            )
-                                        },
-                                    )
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    pipeline.add(LunaChainGlEffect(layerId = fx.id, paramsProvider = shaderParamsProvider))
-                }
-            }
 
         // 4 & 5. Image/Video Overlays and Text Overlays (used in hardware MP4 Export; Preview renders them interactively in Compose above PlayerView)
         if (includeOverlaysAndTexts) {
@@ -913,14 +717,6 @@ object VideoEffectsEngine {
             }
         }.getOrNull() ?: return null
 
-        return OverlayMatteProcessor.processBitmapMatte(
-            src = raw,
-            autoRemoveBg = item.autoRemoveBg,
-            chromaEnabled = item.chromaEnabled,
-            chromaColorArgb = item.chromaColorArgb,
-            chromaIntensity = item.chromaIntensity,
-            chromaShadow = item.chromaShadow,
-            opacity = item.opacity,
-        )
+        return raw
     }
 }

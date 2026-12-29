@@ -154,7 +154,6 @@ import com.example.data.model.isTimelineItemActiveAt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.video.ExportConfig
 import com.example.domain.video.ExportUiState
-import com.example.domain.video.LunaDynamicEffectRegistry
 import com.example.domain.video.LunaShaderParams
 import com.example.domain.video.PreRenderProgressState
 import com.example.domain.video.TimesliceCompositor
@@ -162,7 +161,6 @@ import com.example.domain.video.TimeslicePreviewFramePool
 import com.example.domain.video.UiState
 import com.example.domain.video.VideoEffectsEngine
 import com.example.domain.video.VideoMetadata
-import com.example.ui.components.CcTrackInspectorDialog
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.ObsidianBackground
@@ -412,6 +410,9 @@ fun StudioScreen(
     onMoveCcTrack: (String, Long) -> Unit = { _, _ -> },
     onTrimCcTrackEdge: (String, Boolean, Long) -> Unit = { _, _, _ -> },
     onDeleteCcTrack: (String) -> Unit = {},
+    onUpdateFfxPreset: (com.example.domain.ffx.FfxPreset) -> Unit = {},
+    onApplyFfxPreset: (com.example.domain.ffx.FfxPreset, Boolean) -> Unit = { _, _ -> },
+    onRemoveFfxPreset: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -817,13 +818,9 @@ fun StudioScreen(
         exoPlayer.playWhenReady = wasPlaying && findActiveSpanIndex(v1Spans, curLiveMs) >= 0
     }
 
-    val installedExtensions by LunaDynamicEffectRegistry.extensions.collectAsStateWithLifecycle()
-    val installedExtSignature = remember(installedExtensions) {
-        installedExtensions.joinToString(",") { "${it.id}:${it.contentHash()}" }
-    }
     val isPreviewClipBakedProxy = !bypassEffects && cachedProxyUris.containsKey(previewClip.id)
-    val activeChainSignature = remember(previewEffectLayers, installedExtSignature) {
-        previewEffectLayers.filter { it.isEnabled }.joinToString(",") { "${it.id}:${it.resolvedShaderKey()}" } + "|$installedExtSignature"
+    val activeChainSignature = remember(previewClip.ffxChain, previewClip.ffxPreset) {
+        com.example.domain.ffx.FFXEngine.chainSignature(previewClip.ffxPreset, previewClip.ffxChain)
     }
     // Attach GPU Effects pipeline once per structural chain/LUT/proxy configuration
     LaunchedEffect(
@@ -1214,7 +1211,7 @@ fun StudioScreen(
                 Icon(Icons.Filled.Close, contentDescription = "Close editor", tint = Color.White)
             }
             IconButton(
-                onClick = { activeSheet = ActiveEditorSheet.EFFECTS_BROWSER },
+                onClick = { activeSheet = ActiveEditorSheet.FFX_CHAIN },
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("top_search_effects"),
             ) {
                 Icon(Icons.Filled.Search, contentDescription = "Search Effects & Tools", tint = Color.White)
@@ -1954,7 +1951,7 @@ fun StudioScreen(
                         else -> activeSheet = ActiveEditorSheet.NODE_INSPECTOR
                     }
                 },
-                onAddNodeEffect = { activeSheet = ActiveEditorSheet.EFFECTS_BROWSER },
+                onAddNodeEffect = { activeSheet = ActiveEditorSheet.FFX_CHAIN },
             )
         }
         CapCutTimelineArea(
@@ -2231,6 +2228,10 @@ fun StudioScreen(
                     }
                 }
             },
+            onUpdateFfxPreset = onUpdateFfxPreset,
+            onApplyFfxPreset = onApplyFfxPreset,
+            onRemoveFfxPreset = onRemoveFfxPreset,
+            onToggleBypass = onToggleBypass,
         )
         } // end left Column inside Workspace Row
 
@@ -2245,8 +2246,8 @@ fun StudioScreen(
             ) {
                 ProEffectChainPanel(
                     effectLayers = snapshot.effectLayers,
-                    onOpenPresets = { activeSheet = ActiveEditorSheet.PRESETS_PRO },
-                    onOpenEffectsBrowser = { activeSheet = ActiveEditorSheet.EFFECTS_BROWSER },
+                    onOpenPresets = { activeSheet = ActiveEditorSheet.FFX_CHAIN },
+                    onOpenEffectsBrowser = { activeSheet = ActiveEditorSheet.FFX_CHAIN },
                     onToggleEnabled = onToggleEffectEnabled,
                     onMoveOrder = onMoveEffectOrder,
                     onUpdateParams = onUpdateEffectParams,
@@ -2259,23 +2260,6 @@ fun StudioScreen(
         }
         } // end Workspace Row
     } // end main Column
-
-    val inspectedCcTrack = inspectedCcTrackId?.let { id ->
-        snapshot.ccTracks.firstOrNull { it.id == id }
-    }
-    if (inspectedCcTrack != null) {
-        CcTrackInspectorDialog(
-            track = inspectedCcTrack,
-            onDismiss = { inspectedCcTrackId = null },
-            onToggleTrackEnabled = { onToggleCcTrackEnabled(inspectedCcTrack.id) },
-            onIntensityChange = { intensity -> onUpdateCcTrackIntensity(inspectedCcTrack.id, intensity, false) },
-            onToggleLayerEnabled = { layerId -> onToggleCcLayerEnabled(inspectedCcTrack.id, layerId) },
-            onDeleteTrack = {
-                onDeleteCcTrack(inspectedCcTrack.id)
-                inspectedCcTrackId = null
-            },
-        )
-    }
 
     StudioModalHost(
         layoutGlitchNonce = layoutGlitchNonce,
@@ -2484,6 +2468,10 @@ private fun StudioBottomPanelHost(
     onUpdateSelectedClipProProps: (Boolean, (VideoClipSegment) -> VideoClipSegment) -> Unit,
     isCapCutLooping: Boolean = false,
     onToggleCapCutLoopPreview: () -> Unit = {},
+    onUpdateFfxPreset: (com.example.domain.ffx.FfxPreset) -> Unit = {},
+    onApplyFfxPreset: (com.example.domain.ffx.FfxPreset, Boolean) -> Unit = { _, _ -> },
+    onRemoveFfxPreset: () -> Unit = {},
+    onToggleBypass: () -> Unit = {},
 ) {
     when (activeSheet) {
         ActiveEditorSheet.NONE -> {
@@ -2605,7 +2593,7 @@ private fun StudioBottomPanelHost(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(ObsidianSurfaceContainer)
-                                    .clickable { onChangeActiveSheet(ActiveEditorSheet.PRESETS_PRO) }
+                                    .clickable { onChangeActiveSheet(ActiveEditorSheet.FFX_CHAIN) }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
                             )
                         }
@@ -2840,33 +2828,34 @@ private fun StudioBottomPanelHost(
             onApplyCatalogEffect = onApplyOrUpdateCutCatalogEffect,
             onUpdateEffectParams = onUpdateEffectParams,
             onResetEffectParams = onResetEffectParams,
-            onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS_BROWSER) },
+            onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.FFX_CHAIN) },
             onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
         )
-        ActiveEditorSheet.EFFECTS_BROWSER -> EffectsBrowserSheet(
-            favoriteIds = snapshot.effectFavoriteIds,
-            recentIds = snapshot.effectRecentIds,
-            myEffectIds = snapshot.myEffectIds,
-            previewSpec = previewCatalogEffect,
-            onPreviewEffect = onPreviewCatalogEffect,
-            onAddEffect = { spec ->
-                onAddEffectFromCatalog(spec)
-                onChangeActiveSheet(
-                    if (snapshot.editorLayoutMode == EditorLayoutMode.LUNA_PRO) {
-                        ActiveEditorSheet.PRO_EFFECT_CHAIN
-                    } else {
-                        ActiveEditorSheet.NONE
-                    }
-                )
-            },
-            onToggleFavorite = onToggleEffectFavorite,
-            onOpenTimesliceSheet = { onChangeActiveSheet(ActiveEditorSheet.TIMESLICE) },
-            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
-        )
+        ActiveEditorSheet.FFX_CHAIN,
+        ActiveEditorSheet.EFFECTS_BROWSER,
+        ActiveEditorSheet.PRESETS_PRO -> {
+            val activeFfx = activeClip.ffxPreset ?: com.example.domain.ffx.LunaFfxMyPack.presets.first()
+            com.example.ui.ffx.FfxChainEditorSheet(
+                preset = activeFfx,
+                playheadNorm = (localPlayheadMs.toFloat() / activeClip.timelineDurationMs().coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f),
+                onPresetUpdated = { updated -> onUpdateFfxPreset(updated) },
+                onApplySelected = { updated ->
+                    onApplyFfxPreset(updated, false)
+                    onChangeActiveSheet(ActiveEditorSheet.NONE)
+                },
+                onApplyAllClips = { updated ->
+                    onApplyFfxPreset(updated, true)
+                    onChangeActiveSheet(ActiveEditorSheet.NONE)
+                },
+                onBeforeAfterHoldChanged = { _ -> onToggleBypass() },
+                onPreRenderClick = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+                onDismiss = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
+            )
+        }
         ActiveEditorSheet.PRO_EFFECT_CHAIN -> ProEffectChainPanel(
             effectLayers = snapshot.effectLayers,
-            onOpenPresets = { onChangeActiveSheet(ActiveEditorSheet.PRESETS_PRO) },
-            onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS_BROWSER) },
+            onOpenPresets = { onChangeActiveSheet(ActiveEditorSheet.FFX_CHAIN) },
+            onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.FFX_CHAIN) },
             onToggleEnabled = onToggleEffectEnabled,
             onMoveOrder = onMoveEffectOrder,
             onUpdateParams = onUpdateEffectParams,
@@ -2895,25 +2884,6 @@ private fun StudioBottomPanelHost(
                 onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
             )
         }
-        ActiveEditorSheet.PRESETS_PRO -> PresetsProSheet(
-            presets = presetsList,
-            activePresetId = activeClip.ccPreset?.id?.takeIf { it.isNotBlank() } ?: snapshot.activePreset.id,
-            activeClipCc = activeClip.ccPreset ?: snapshot.activePreset.takeIf { it.hasAnyVisualEffect() },
-            fitToClip = snapshot.fitPresetToClip,
-            recentIds = snapshot.presetRecentIds,
-            folderMap = snapshot.presetFolderMap,
-            onToggleFitToClip = onSetFitPresetToClip,
-            onApplyPresetWithFit = onApplyPresetWithFit,
-            onToggleFavorite = onTogglePresetFavorite,
-            onAssignFolder = onSetPresetFolder,
-            onSaveClipCc = { name, folder -> onSaveClipCc(name, folder, false, null, null) },
-            onRenameCc = onRenameCc,
-            onDuplicateCc = onDuplicateCc,
-            onShareCcXml = onShareCcXml,
-            onDeleteCc = onDeleteCc,
-            onImportMultiplePresets = onImportMultiplePresets,
-            onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
-        )
         ActiveEditorSheet.REMOVE_BG_DEPTH -> RemoveBgDepthSheet(
             clip = activeClip,
             onUpdateClip = { updater -> onUpdateSelectedClipProProps(false, updater) },
@@ -2946,7 +2916,7 @@ private fun StudioBottomPanelHost(
                 onUpdateTransform = onUpdateTransform,
                 onToggleKeyframe = onToggleKeyframe,
                 onUpdateClipProps = { updater -> onUpdateSelectedClipProProps(false, updater) },
-                onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.EFFECTS_BROWSER) },
+                onOpenEffectsBrowser = { onChangeActiveSheet(ActiveEditorSheet.FFX_CHAIN) },
                 onClose = { onChangeActiveSheet(ActiveEditorSheet.NONE) },
             )
         }

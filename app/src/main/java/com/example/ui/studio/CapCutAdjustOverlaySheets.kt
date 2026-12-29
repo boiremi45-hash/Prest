@@ -73,7 +73,6 @@ import com.example.data.model.OverlayTrackItem
 import com.example.data.model.RgbCurvesSpec
 import com.example.data.model.TextTrackItem
 import com.example.data.model.VolumeKeyframeEvaluator
-import com.example.domain.video.RgbCurveLutBuilder
 import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.LunaMint
 import com.example.ui.theme.LunaMintContainer
@@ -377,7 +376,7 @@ fun RgbCurvesEditor(
             val samples = 40
             for (i in 0..samples) {
                 val xNorm = i / samples.toFloat()
-                val yNorm = RgbCurveLutBuilder.evaluateCurve(pts, xNorm)
+                val yNorm = evaluateCurvePreview(pts, xNorm)
                 val px = xNorm * size.width
                 val py = (1f - yNorm) * size.height
                 if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
@@ -855,3 +854,23 @@ fun AspectBackgroundToolSheet(
         }
     }
 }
+
+private fun evaluateCurvePreview(points: List<CurvePoint>, x: Float): Float {
+    val clamped = x.coerceIn(0f, 1f)
+    if (points.isEmpty()) return clamped
+    val sorted = points.sortedBy { it.x }
+    if (clamped <= sorted.first().x) return sorted.first().y.coerceIn(0f, 1f)
+    if (clamped >= sorted.last().x) return sorted.last().y.coerceIn(0f, 1f)
+    for (i in 0 until sorted.lastIndex) {
+        val a = sorted[i]
+        val b = sorted[i + 1]
+        if (clamped in a.x..b.x) {
+            val span = (b.x - a.x).coerceAtLeast(1e-4f)
+            val t = ((clamped - a.x) / span).coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            return (a.y + (b.y - a.y) * smooth).coerceIn(0f, 1f)
+        }
+    }
+    return clamped
+}
+

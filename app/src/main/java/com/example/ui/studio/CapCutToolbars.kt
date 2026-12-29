@@ -104,6 +104,7 @@ enum class ActiveEditorSheet {
     PRESETS_PRO,
     REMOVE_BG_DEPTH,
     NODE_INSPECTOR,
+    FFX_CHAIN,
 }
 
 @Composable
@@ -124,18 +125,13 @@ fun CapCutMainBottomBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolbarActionItem(Icons.Filled.ContentCut, "Edit", "menu_edit", onClick = onSelectEditClip)
+        ToolbarActionItem(Icons.Filled.AutoAwesome, "FFX Chain", "menu_ffx_chain", highlightColor = LunaMint) {
+            onOpenSheet(ActiveEditorSheet.FFX_CHAIN)
+        }
         ToolbarActionItem(Icons.Filled.MusicNote, "Audio", "menu_audio") { onOpenSheet(ActiveEditorSheet.AUDIO) }
         ToolbarActionItem(Icons.Filled.TextFields, "Text", "menu_text") { onOpenSheet(ActiveEditorSheet.TEXT) }
-        ToolbarActionItem(Icons.Filled.AutoAwesome, "Effects", "menu_effects") { onOpenSheet(ActiveEditorSheet.EFFECTS) }
         ToolbarActionItem(Icons.Filled.Layers, "Layer", "menu_overlay") { onOpenSheet(ActiveEditorSheet.OVERLAY) }
         ToolbarActionItem(Icons.Filled.ClosedCaption, "Captions", "menu_captions") { onOpenSheet(ActiveEditorSheet.CAPTIONS) }
-        ToolbarActionItem(Icons.Filled.FilterVintage, "CC", "menu_filters", highlightColor = LunaMint) {
-            onOpenSheet(ActiveEditorSheet.FILTERS)
-        }
-        ToolbarActionItem(Icons.Filled.Tune, "Adjust", "menu_adjust") { onOpenSheet(ActiveEditorSheet.ADJUST) }
-        ToolbarActionItem(Icons.Filled.Restore, "Reverse Clip", "menu_reverse_clip", highlightColor = CyberCyan) {
-            onOpenSheet(ActiveEditorSheet.REVERSE)
-        }
         ToolbarActionItem(Icons.Filled.AspectRatio, "Ratio", "menu_ratio") { onOpenSheet(ActiveEditorSheet.ASPECT_RATIO) }
         ToolbarActionItem(Icons.Filled.Palette, "Background", "menu_background") { onOpenSheet(ActiveEditorSheet.BACKGROUND) }
     }
@@ -208,6 +204,12 @@ fun CapCutClipSelectedBar(
                 )
             }
             ToolbarActionItem(
+                icon = Icons.Filled.AutoAwesome,
+                label = "FFX Chain",
+                tag = "clip_tool_ffx_chain",
+                highlightColor = if (clip.ffxChain.isNotEmpty() || clip.ffxPreset != null) LunaMint else Color.White,
+            ) { onOpenSheet(ActiveEditorSheet.FFX_CHAIN) }
+            ToolbarActionItem(
                 icon = Icons.Filled.ContentCut,
                 label = "Divide",
                 tag = "clip_tool_split",
@@ -218,16 +220,7 @@ fun CapCutClipSelectedBar(
             ToolbarActionItem(Icons.AutoMirrored.Filled.VolumeUp, "Volume", "clip_tool_volume") {
                 onOpenSheet(ActiveEditorSheet.VOLUME)
             }
-            ToolbarActionItem(Icons.Filled.Animation, "Animations", "clip_tool_animations") {
-                onOpenSheet(ActiveEditorSheet.ANIMATIONS)
-            }
-            ToolbarActionItem(Icons.Filled.AutoAwesome, "Effects", "clip_tool_effects") {
-                onOpenSheet(ActiveEditorSheet.EFFECTS)
-            }
             ToolbarActionItem(Icons.Filled.DeleteOutline, "Delete", "clip_tool_delete", onClick = onDelete)
-            ToolbarActionItem(Icons.Filled.Speed, "Speed", "clip_tool_speed") {
-                onOpenSheet(ActiveEditorSheet.SPEED)
-            }
             ToolbarActionItem(Icons.Filled.GraphicEq, "Beats", "clip_tool_beats", onClick = onBeatToggle)
             ToolbarActionItem(Icons.Filled.Crop, "Crop", "clip_tool_crop") {
                 onOpenSheet(ActiveEditorSheet.CROP)
@@ -235,20 +228,8 @@ fun CapCutClipSelectedBar(
             ToolbarActionItem(Icons.Filled.FileCopy, "Duplicate", "clip_tool_duplicate", onClick = onDuplicate)
             ToolbarActionItem(Icons.Filled.SwapHoriz, "Replace", "clip_tool_replace", onClick = onReplace)
             ToolbarActionItem(Icons.Filled.Layers, "Overlay", "clip_tool_overlay", onClick = onMoveToOverlay)
-            ToolbarActionItem(Icons.Filled.Tune, "Adjust", "clip_tool_adjust") {
-                onOpenSheet(ActiveEditorSheet.ADJUST)
-            }
             ToolbarActionItem(Icons.Filled.Opacity, "Opacity", "clip_tool_opacity") {
                 onOpenSheet(ActiveEditorSheet.OPACITY)
-            }
-            ToolbarActionItem(
-                icon = Icons.Filled.BlurOn,
-                label = "Motion Blur",
-                tag = "clip_tool_motion_blur",
-                highlightColor = if (clip.motionBlur.enabled) CyberCyan else Color.White,
-            ) { onOpenSheet(ActiveEditorSheet.MOTION_BLUR) }
-            ToolbarActionItem(Icons.Filled.OpenWith, "Transform", "clip_tool_transform") {
-                onOpenSheet(ActiveEditorSheet.TRANSFORM)
             }
             ToolbarActionItem(
                 icon = Icons.Filled.AcUnit,
@@ -257,19 +238,6 @@ fun CapCutClipSelectedBar(
                 highlightColor = if (clip.isFrozen) CyberCyan else Color.White,
                 onClick = onFreeze,
             )
-            ToolbarActionItem(
-                icon = Icons.Filled.Restore,
-                label = if (clip.isReversed) "Un-reverse" else "Reverse",
-                tag = "clip_tool_reverse",
-                highlightColor = if (clip.isReversed) CyberCyan else Color.White,
-                onClick = onReverseToggle,
-            )
-            ToolbarActionItem(Icons.Filled.Vignette, "Mask", "clip_tool_mask") {
-                onOpenSheet(ActiveEditorSheet.MASK)
-            }
-            ToolbarActionItem(Icons.Filled.LensBlur, "Stabilize", "clip_tool_stabilize") {
-                onOpenSheet(ActiveEditorSheet.STABILIZE)
-            }
             ToolbarActionItem(
                 icon = Icons.Filled.History,
                 label = "Reset Clip",

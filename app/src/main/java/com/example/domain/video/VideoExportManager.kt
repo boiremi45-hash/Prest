@@ -1034,6 +1034,7 @@ class VideoExportManager(private val context: Context) {
             trimEndMs: Long = durationMs,
             isReversed: Boolean = false,
             count: Int = ((trimEndMs - trimStartMs).coerceAtLeast(durationMs.coerceAtLeast(1_000L)) / 1_000L).toInt().coerceIn(3, 28),
+            ffxPreset: com.example.domain.ffx.FfxPreset? = null,
         ): List<ImageBitmap> = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             val results = mutableListOf<ImageBitmap>()
@@ -1045,8 +1046,13 @@ class VideoExportManager(private val context: Context) {
                 val safeCount = count.coerceIn(1, 32)
                 for (i in 0 until safeCount) {
                     val frac = if (safeCount <= 1) 0.5f else i.toFloat() / safeCount.toFloat()
-                    val effectiveFrac = if (isReversed) (1f - frac) else frac
-                    val timeUs = safeStartMs * 1_000L + (spanUs * effectiveFrac).toLong()
+                    val effectiveMs = com.example.domain.ffx.FFXEngine.computeSourceTimeMs(
+                        currentMs = ((safeEndMs - safeStartMs) * frac).toLong(),
+                        durationMs = (safeEndMs - safeStartMs).coerceAtLeast(250L),
+                        chain = ffxPreset?.effects.orEmpty(),
+                        enableReverse = isReversed || (ffxPreset?.shouldReversePlayback() == true),
+                    )
+                    val timeUs = safeStartMs * 1_000L + effectiveMs * 1_000L
                     val frame: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                         retriever.getScaledFrameAtTime(
                             timeUs,
@@ -1059,7 +1065,13 @@ class VideoExportManager(private val context: Context) {
                             ?.let { Bitmap.createScaledBitmap(it, 120, 90, true) }
                     }
                     if (frame != null) {
-                        results.add(frame.asImageBitmap())
+                        val processed = com.example.domain.ffx.FFXEngine.renderFrame(
+                            source = frame,
+                            preset = ffxPreset,
+                            timeNorm = frac,
+                            tSec = (effectiveMs / 1000f),
+                        )
+                        results.add(processed.asImageBitmap())
                     }
                 }
             } catch (_: Exception) {

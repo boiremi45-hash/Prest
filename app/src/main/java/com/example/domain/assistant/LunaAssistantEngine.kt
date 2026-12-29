@@ -148,8 +148,6 @@ data class AssistantMessage(
     val upscaleProgressPercent: Int = 0,
     val upscaleResult: LunaUpscaleResult? = null,
     val notAvailableSuggestions: List<AssistantSuggestion> = emptyList(),
-    val aiXmlResult: com.example.domain.ai.AiXmlInterpretResult? = null,
-    val aiXmlApplied: Boolean = false,
 )
 
 /**
@@ -619,32 +617,6 @@ object LunaAssistantEngine {
             )
         }
 
-        // 11b. INSTALLED AI RUNTIME EFFECT EXTENSIONS (ext:*)
-        val matchedExt = com.example.domain.video.LunaDynamicEffectRegistry.extensions.value.firstOrNull { ext ->
-            val n = ext.name.trim().lowercase(Locale.US)
-            val idSpaced = ext.id.replace('_', ' ').lowercase(Locale.US)
-            (n.length >= 3 && low.contains(n)) || (idSpaced.length >= 3 && low.contains(idSpaced))
-        }
-        if (matchedExt != null) {
-            val intensity = explicitIntensity ?: matchedExt.defaultIntensity
-            val range = explicitRange ?: defaultEffectRange(ctx, fullClip = mentionsWholeRange(low))
-            return AssistantPlanResult.ActionPlan(
-                replyText = "Added installed extension ${matchedExt.name} (${(intensity * 100).toInt()}%) from ${formatSec(range.first)}s to ${formatSec(range.second)}s.",
-                action = AssistantActionSpec(
-                    kind = AssistantActionKind.CATALOG_EFFECT,
-                    title = matchedExt.name,
-                    summary = "${matchedExt.mode.label} • ${(intensity * 100).toInt()}% • ${formatSec(range.first)}s–${formatSec(range.second)}s",
-                    shaderKey = matchedExt.shaderKey(),
-                    startMs = range.first,
-                    endMs = range.second,
-                    intensity = intensity,
-                    secondaryParam = matchedExt.defaultP1,
-                ),
-                shouldAskBeforeApplying = false,
-                usedGemini = usedGemini,
-            )
-        }
-
         // 12. Anything not recognized cleanly -> explicit "not available yet" + 3 closest real LUNA tools
         return buildNotAvailable(
             requestedFeature = extractFeatureLabelFromPrompt(prompt),
@@ -656,10 +628,7 @@ object LunaAssistantEngine {
 
     private fun buildPlannerSystemText(): String {
         val effectList = LunaEffectsCatalog.allEffects.joinToString(", ") { "${it.shaderKey} (${it.name})" }
-        val extList = com.example.domain.video.LunaDynamicEffectRegistry.extensions.value
-            .take(16)
-            .joinToString(", ") { "${it.shaderKey()} (${it.name})" }
-        val extClause = if (extList.isNotBlank()) "\n            - installed_extensions (also valid for catalog_effect): $extList" else ""
+        val extClause = ""
         return """
             You are LUNA Assistant, an on-device mobile video editor AI inside LUNA Studio.
             Map the user's natural language request to ONE REAL editor action, OR set "supported": false if LUNA does NOT support that effect/feature.
@@ -805,7 +774,11 @@ object LunaAssistantEngine {
         ctx: AssistantTimelineContext,
         usedCloud: Boolean,
     ): AssistantPlanResult {
-        val cleaned = com.example.domain.ai.AiXmlPresetInterpreter.extractJsonObjectText(rawText)
+        val cleaned = rawText.trim().let { t ->
+            val s = t.indexOf('{')
+            val e = t.lastIndexOf('}')
+            if (s >= 0 && e > s) t.substring(s, e + 1) else t
+        }
         val obj = jsonCodec.parseToJsonElement(cleaned).jsonObject
         val supported = obj["supported"]?.jsonPrimitive?.booleanOrNull ?: true
         if (!supported) {
@@ -1027,8 +1000,7 @@ object LunaAssistantEngine {
 
             "catalog_effect" -> {
                 val spec = LunaEffectsCatalog.byShaderKey(shaderKey)
-                val ext = if (spec == null) com.example.domain.video.LunaDynamicEffectRegistry.findByShaderKey(shaderKey) else null
-                if (spec == null && ext == null) {
+                if (spec == null) {
                     buildNotAvailable(
                         requestedFeature = extractFeatureLabelFromPrompt(originalPrompt),
                         promptLow = originalPrompt.lowercase(Locale.US),
@@ -1036,9 +1008,9 @@ object LunaAssistantEngine {
                         usedGemini = usedCloud,
                     )
                 } else {
-                    val fxName = spec?.name ?: ext!!.name
-                    val fxKey = spec?.shaderKey ?: ext!!.shaderKey()
-                    val defaultInt = spec?.defaultIntensity ?: ext!!.defaultIntensity
+                    val fxName = spec.name
+                    val fxKey = spec.shaderKey
+                    val defaultInt = spec.defaultIntensity
                     val str = (intensity ?: defaultInt).coerceIn(0.15f, 1.0f)
                     val ask = needsClarify || (!hasBounds && intensity == null)
                     AssistantPlanResult.ActionPlan(
